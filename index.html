@@ -1863,10 +1863,10 @@ async function openGraph(petData) {
             add('Latest recorded value: '+last.value.toLocaleString(undefined,{maximumFractionDigits:4})+' · '+new Date(last.t).toLocaleString());
             if(values.length>1)add('Recorded change: '+((last.value-first.value)/first.value*100).toFixed(2)+'%');
         }
-        if(mode==='baseless')add('AMVGG: only actual AMVGG sheet observations are shown. The older history sheet has no AMVGG records.');
+        if(mode==='baseless')add('AMVGG history includes saved observations and dated AMVGG imports when available.');
         else if(mode==='combined')add('Combined history uses paired observations and the conversion factor recorded at that time; older Elve-only snapshots are excluded.');
-        else add('Elvebredd: saved spreadsheet history plus subsequent spreadsheet observations. Official provider history is not connected. Missing variants are not substituted.');
-        add('Observation timestamps indicate when the spreadsheet was checked, not when a provider published a change. Recent observations are retained on this browser.');
+        else add('Elvebredd history includes dated provider imports, saved spreadsheet history, and subsequent observations for the selected variant.');
+        add('Provider imports use the supplied dates. Spreadsheet observations use the date they were recorded, including recent observations saved in this browser.');
         if(mode!=='combined'){
             const link=document.createElement('a');link.href=mode==='baseless'?'https://amvgg.com/values/pets':'https://elvebredd.com/value-updates';link.textContent=mode==='baseless'?'Open official AMVGG values':'Open official Elvebredd value history';link.target='_blank';link.rel='noopener noreferrer';link.style.color='#38bdf8';analysis.append(link);
         }
@@ -2364,7 +2364,7 @@ function validateCatalogCsv(csv){
         //   4. Call restoreTrade() to reload last session from localStorage
         //   5. Trigger render() and any tab-specific render (value, demand, trades)
         let catalogRefreshBusy=false, catalogLastCsv=null, catalogRefreshTimer=null;
-        let catalogCheckedAt=0,catalogStatus='checking',catalogTicker=null;
+        let catalogUpdatedAt=0,catalogCheckedAt=0,catalogStatus='checking',catalogTicker=null;
         let catalogHistoryWrite=Promise.resolve();
         function recordCatalogHistory(){
             const pets=ALL_PETS,checkedAt=catalogCheckedAt,factor=combinedFactor;
@@ -2457,6 +2457,8 @@ function validateCatalogCsv(csv){
                 const amvggFields=['av','af_v','ar_v','afrl_v','an_v','an_f_v','an_r_v','anfr_v','am_v','am_f_v','am_r_v','amfr_v'];
                 const coverage=(rows,fields)=>rows.reduce((n,p)=>n+fields.filter(k=>Number(p[k])>0).length,0);
                 if(refresh&&ALL_PETS.length&&[valueFields,amvggFields].some(fields=>coverage(nextPets,fields)<coverage(ALL_PETS,fields)*.8))throw Error("Value coverage dropped; keeping last good catalog");
+                const sheetStamp=Date.parse(String(data.find(row=>row.catalog_updated_at)?.catalog_updated_at??''));
+                catalogUpdatedAt=Number.isFinite(sheetStamp)&&sheetStamp>0?sheetStamp:0;
                 ALL_PETS=nextPets.map(applyDemandSource);catalogLastCsv=csvText;
                 recomputeCombinedFactor();
                 if(!fromCache&&!fromFallback){try{localStorage.setItem('calc_master_csv_cache',csvText)}catch{}}
@@ -2893,14 +2895,17 @@ function updateCatalogBadge() {
             const history=window._dataLastUpdated;
             const detail=[
                 'Spreadsheet: '+(catalogStatus==='checked'?'successfully retrieved':catalogStatus==='failed'?'refresh failed; last good data retained if available':catalogStatus==='fallback'?'bundled spreadsheet snapshot':catalogStatus==='cached'?'cached data':'checking'),
+                'Sheet last updated by updater: '+(catalogUpdatedAt?format(catalogUpdatedAt):'unavailable'),
                 'Last successful check: '+(catalogCheckedAt?format(catalogCheckedAt):'not available this session'),
                 'Latest history snapshot: '+(Number.isFinite(history)&&history>0?format(history):'not available'),
                 'Elvebredd and AMVGG upstream update times: not verified. A spreadsheet check is not a provider value update.'
             ].join('\n');
             badge.style.display='flex';badge.title=detail;
-            if(catalogStatus==='checked'){
-                const minutes=Math.max(0,Math.floor((Date.now()-catalogCheckedAt)/60000));
-                label.textContent=minutes<1?'Sheet checked just now':minutes<60?'Sheet checked '+minutes+'m ago':'Sheet checked '+Math.floor(minutes/60)+'h ago';
+            if(catalogUpdatedAt){
+                const freshness=catalogStatus==='fallback'||catalogStatus==='cached'?' · saved copy':catalogStatus==='failed'?' · refresh failed':'';
+                label.textContent='Sheet updated '+format(catalogUpdatedAt)+freshness;
+            }else if(catalogStatus==='checked'){
+                label.textContent='Sheet update time unavailable';
             }else label.textContent=catalogStatus==='fallback'?'Saved sheet values':catalogStatus==='cached'?'Cached values':catalogStatus==='failed'?'Refresh failed':'Checking values…';
             badge.style.color=catalogStatus==='checked'?'var(--subtext)':'#fbbf24';
             const el=document.getElementById('calcDataDetails');if(el)el.textContent=detail;
