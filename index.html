@@ -1551,6 +1551,8 @@
    <script>
         // CRITICAL DATA VARIABLES DEFINED AT TOP
         const MASTER_CSV_URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vRpYtDhy048sVlxFk5obx9I2uSBxu89gzCCpyttrzza85TsVAtL-JsX0id93Q7q7WcNXLVms4SgR8Jg/pub?gid=697881438&single=true&output=csv';
+        const MARKET_BACKUP = 'https://raw.githubusercontent.com/dhfddfdh-byte/Calc/market-snapshots/data/feeds/';
+        const feedTools = import('./src/v2/feed-recovery.mjs');
         const HISTORY_CSV_URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vRpYtDhy048sVlxFk5obx9I2uSBxu89gzCCpyttrzza85TsVAtL-JsX0id93Q7q7WcNXLVms4SgR8Jg/pub?gid=1671406739&single=true&output=csv';
         
         // ================================================================
@@ -1731,63 +1733,99 @@
         // Fetches historical price and demand data from the second Google Sheet.
         // Populates HISTORY_DATA used by the graph overlay. Also calls
         // buildManipCache() to detect pets with suspicious price movement patterns.
-        let PROVIDER_HISTORY=[],historyFetchedAt=0,historyPending=null,historyChecked=false;
-function fetchHistory(){
-    if (Date.now()-historyFetchedAt<300000) return Promise.resolve();
+        let PROVIDER_HISTORY=[],historyFetchedAt=0,historyPending=null,historyChecked=false,historyOrigin='checking';
+function fetchHistory(force=false){
+    if (!force&&Date.now()-historyFetchedAt<300000) return Promise.resolve();
     if (!historyPending) {
         historyPending=loadHistory().finally(()=>{
             historyChecked=true;
             historyPending=null;
             adviceHistory=null;
             renderTradeAdvice();
+            updateCatalogBadge();
         });
     }
     return historyPending;
 }
 
-async function loadHistory() {
-    
-    try {
-        console.log("🔄 Fetching history from:", HISTORY_CSV_URL);
-        const response = await fetch(HISTORY_CSV_URL + "&t=" + Date.now(),{signal:AbortSignal.timeout(20000)});
-        
-        if (!response.ok) {
-            throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-        }
-        
-        const text = await response.text();
-        console.log("📄 Raw CSV received, length:", text.length);
-        
-        const rows=parseCsvRows(text);
-        if(rows.length<2)return;
-        const headers=rows.shift().map(h=>h.trim().toLowerCase());
-        const timeCol=headers.findIndex(h=>['timestamp','date','time'].includes(h)),nameCol=headers.findIndex(h=>['pet name','name'].includes(h));
-        if(timeCol<0||nameCol<0)throw Error('History sheet headers missing');
-        HISTORY_DATA=rows.map(cells=>{
-            const row=Object.create(null);
-            headers.forEach((h,k)=>{if(!h)return;const v=String(cells[k]??'').trim();row[h]=k===timeCol||k===nameCol||v===''?v:Number.isFinite(Number(v.replace(/,/g,'')))?Number(v.replace(/,/g,'')):v;});
-            return row;
-        }).filter(row=>row.name||row['pet name']);
-        PROVIDER_HISTORY=HISTORY_DATA.filter(r=>['elve','amvgg','amtv'].includes(r.provider_source));HISTORY_DATA=HISTORY_DATA.filter(r=>!r.provider_source);historyFetchedAt=Date.now();
-        console.log("✅ History loaded successfully:", HISTORY_DATA.length, "records");
-        buildManipCache();    // pre-compute manipulation flags
-        buildDynamicHTT();    // build dynamic HTT from live demand/trend data
-        buildTradeFreqMap();  // build trade frequency index from history
-        trendVelocityCache.clear(); // clear any stale trend velocity cache
-
-        // Find most recent date in history data — this is when values were last updated
-        let latestMs = 0;
-        HISTORY_DATA.forEach(row => {
-            const d = new Date(row.date || row.timestamp || row.time || '');
-            if (!isNaN(d.getTime()) && d.getTime() > latestMs) latestMs = d.getTime();
+function parseHistoryFeed(text) {
+    const rows=parseCsvRows(text);
+    const headers=(rows.shift()??[]).map(h=>h.trim().toLowerCase());
+    const timeCol=headers.findIndex(h=>['timestamp','date','time'].includes(h));
+    const nameCol=headers.findIndex(h=>['pet name','name'].includes(h));
+    if(timeCol<0||nameCol<0)throw Error('History sheet headers missing');
+    const records=[];
+    let latest=0;
+    for(const cells of rows){
+        const stamp=String(cells[timeCol]??'').trim();
+        const serial=/^\d{5}(?:\.\d+)?$/.test(stamp)&&Number(stamp)>=30000&&Number(stamp)<=80000;
+        const date=serial?Math.round((Number(stamp)-25569)*86400000):Date.parse(stamp);
+        if(!cells[nameCol]?.trim()||!Number.isFinite(date))continue;
+        const row=Object.create(null);
+        headers.forEach((h,k)=>{
+            if(!h)return;
+            const value=String(cells[k]??'').trim();
+            const number=Number(value.replace(/,/g,''));
+            row[h]=k===timeCol&&serial?new Date(date).toISOString():k===timeCol||k===nameCol||value===''||!Number.isFinite(number)?value:number;
         });
-        if (latestMs > 0) {
-            window._dataLastUpdated = latestMs;
-            startLastUpdatedTicker();
+        records.push(row);
+        latest=Math.max(latest,date);
+    }
+    if(records.length<100)throw Error('Incomplete history');
+    return {records,latest};
+}
+
+async function loadHistory() {
+    const {fetchFeed,firstUsableFeed,readStoredFeed,storeFeed}=await feedTools;
+    const parse=text=>{
+        const result=parseHistoryFeed(text);
+        if(result.records.length<(HISTORY_DATA.length+PROVIDER_HISTORY.length)*.8
+           ||(window._dataLastUpdated&&result.latest<window._dataLastUpdated))throw Error('History is older or incomplete');
+        return result;
+    };
+    try {
+        const candidates=[['live',()=>fetchFeed(HISTORY_CSV_URL)]];
+        if(!HISTORY_DATA.length&&!PROVIDER_HISTORY.length){
+            candidates.push(
+                ['cached',()=>readStoredFeed('history')],
+                ['backup',()=>fetchFeed(MARKET_BACKUP+'history.csv',{timeout:6000})],
+                ['snapshot',()=>fetchFeed('./data/history-fallback.csv.gz',{gzip:true,timeout:6000})]
+            );
         }
-        
-    } catch (e) { 
-        console.error("❌ History fetch failed:", e);
+        const {origin,text,data:{records,latest}}=await firstUsableFeed(candidates,parse);
+        const legacy=records.filter(row=>!row.provider_source);
+        const groupProviderRows=rows=>{
+            const groups=new Map();
+            for(const row of rows){
+                if(!['elve','amvgg','amtv'].includes(row.provider_source))continue;
+                const key=JSON.stringify([row.provider_source,row.provider_unit??'']);
+                if(!groups.has(key))groups.set(key,[]);
+                groups.get(key).push(row);
+            }
+            return groups;
+        };
+        const groups=groupProviderRows(records);
+        let retained=legacy.length<HISTORY_DATA.length*.8;
+        if(!retained)HISTORY_DATA=legacy;
+        for(const [key,previous] of groupProviderRows(PROVIDER_HISTORY)){
+            if((groups.get(key)?.length??0)>=previous.length*.8)continue;
+            groups.set(key,previous);
+            retained=true;
+        }
+        PROVIDER_HISTORY=[...groups.values()].flat();
+        historyOrigin=retained?'mixed':origin;
+        historyFetchedAt=Date.now();
+        window._dataLastUpdated=latest;
+        if(!retained&&(origin==='live'||origin==='backup'))void storeFeed('history',text);
+        buildManipCache();
+        buildDynamicHTT();
+        buildTradeFreqMap();
+        trendVelocityCache.clear();
+        startLastUpdatedTicker();
+    } catch(error) {
+        historyOrigin=HISTORY_DATA.length||PROVIDER_HISTORY.length?'retained':'unavailable';
+        historyFetchedAt=Date.now();
+        console.warn('History refresh unavailable',error);
     }
 }
 
@@ -2408,17 +2446,25 @@ function validateCatalogCsv(csv){
         //   5. Trigger render() and any tab-specific render (value, demand, trades)
         let catalogRefreshBusy=false, catalogLastCsv=null, catalogRefreshTimer=null;
         let catalogNativeRidePot=false, catalogRidePotCapturedAt=0, ridePotSnapshot=null;
+        let lastCatalogRows=[],providerOrigins={elve:'checking',amtv:'checking',amvgg:'checking'};
         function catalogPetKey(name){return String(name??'').normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ');}
         async function loadRidePotSnapshot(){
             if(ridePotSnapshot)return ridePotSnapshot;
-            try{
-                const response=await fetch('./data/amvgg-ride-pot.json',{signal:AbortSignal.timeout(6000)});
-                if(!response.ok)throw Error('Ride Pot snapshot HTTP '+response.status);
-                const {capturedAt,items}=await response.json();
+            const {fetchFeed,firstUsableFeed,readStoredFeed,storeFeed}=await feedTools;
+            const parse=text=>{
+                const {capturedAt,items}=JSON.parse(text);
                 const date=Date.parse(capturedAt);
                 const entries=Object.entries(items??{}).filter(([,row])=>Array.isArray(row)&&row.length===24);
                 if(!Number.isFinite(date)||entries.length<500)throw Error('Invalid Ride Pot snapshot');
-                ridePotSnapshot={date,items:new Map(entries.map(([name,row])=>[catalogPetKey(name),row])),names:entries.map(([name])=>name)};
+                return {date,items:new Map(entries.map(([name,row])=>[catalogPetKey(name),row])),names:entries.map(([name])=>name)};
+            };
+            try{
+                const {data,text,origin}=await firstUsableFeed([
+                    ['snapshot',()=>fetchFeed('./data/amvgg-ride-pot.json',{timeout:6000})],
+                    ['cached',()=>readStoredFeed('ride-pot')],
+                ],parse);
+                if(origin==='snapshot')void storeFeed('ride-pot',text);
+                ridePotSnapshot={...data,origin};
                 return ridePotSnapshot;
             }catch(error){
                 console.warn('Ride Pot snapshot unavailable',error);
@@ -2469,36 +2515,82 @@ function validateCatalogCsv(csv){
             if(catalogRefreshBusy)return;
             catalogRefreshBusy=true;
             try {
-                let csvText,data,fromCache=false,fromFallback=false;
-                async function getCatalog(url){
-                    const response=await fetch(url,{cache:'no-cache',signal:AbortSignal.timeout(20000)});
-                    if(!response.ok)throw Error('Pet data HTTP '+response.status);
-                    const csv=await response.text();
-                    if(csv.length>8000000)throw Error('Catalog too large');
-                    return {csv,rows:validateCatalogCsv(csv)};
+                const {
+                    fetchFeed,firstUsableFeed,readStoredFeed,storeFeed,
+                    elveFields,demandFields,ridePotFields,variantCodes,usableCoverage,withProviderRows
+                }=await feedTools;
+                const savedSheet=()=>readStoredFeed('catalog');
+                const backupSheet=()=>fetchFeed(MARKET_BACKUP+'master.csv',{timeout:6000});
+                const bundledSheet=()=>fetchFeed('./data/master-fallback.csv',{timeout:6000});
+                const fallbacks=[
+                    ['cached',savedSheet],
+                    ['cached',()=>localStorage.getItem('calc_master_csv_cache')],
+                    ['backup',backupSheet],
+                    ['snapshot',bundledSheet]
+                ];
+                const candidates=[['live',()=>fetchFeed(MASTER_CSV_URL)]];
+                if(!lastCatalogRows.length)candidates.push(...fallbacks);
+                const result=await firstUsableFeed(candidates,validateCatalogCsv);
+                let data=result.data;
+                const csvText=result.text, origin=result.origin;
+                const fromCache=origin==='cached',fromFallback=origin==='backup'||origin==='snapshot';
+                const sourceStatuses={elve:origin,amtv:origin,amvgg:origin};
+                const primaryRows=data;
+                let complete=true;
+                for(const [provider,fields,minimum] of [['elve',elveFields,500],['amtv',demandFields,100]]){
+                    if(usableCoverage(primaryRows,fields,minimum,lastCatalogRows))continue;
+                    complete=false;
+                    let stored;
+                    if(usableCoverage(lastCatalogRows,fields,minimum)){
+                        stored={origin:'retained',data:lastCatalogRows};
+                    }else{
+                        try{
+                            stored=await firstUsableFeed(fallbacks,text=>{
+                                const rows=validateCatalogCsv(text);
+                                if(!usableCoverage(rows,fields,minimum))throw Error('Incomplete '+provider+' data');
+                                return rows;
+                            });
+                        }catch{
+                            sourceStatuses[provider]='partial';
+                            continue;
+                        }
+                    }
+                    data=withProviderRows(data,stored.data,fields);
+                    sourceStatuses[provider]=stored.origin;
                 }
-                try{
-                    const result=await getCatalog(MASTER_CSV_URL);
-                    csvText=result.csv;data=result.rows;
-                }catch(e){
-                    console.warn('Spreadsheet unavailable',e);
-                    if(refresh&&ALL_PETS.length)throw e;
-                    try{
-                        csvText=localStorage.getItem('calc_master_csv_cache');
-                        data=validateCatalogCsv(csvText);fromCache=true;
-                    }catch{
-                        const backup=await getCatalog('./data/master-fallback.csv');
-                        csvText=backup.csv;data=backup.rows;fromFallback=true;
+                const sheetStamp=Date.parse(String(primaryRows.find(row=>row.catalog_updated_at)?.catalog_updated_at??''));
+                if(origin==='live'&&catalogUpdatedAt&&Number.isFinite(sheetStamp)&&sheetStamp<catalogUpdatedAt){
+                    throw Error('Spreadsheet is older than the loaded catalog');
+                }
+                let hasNativeRidePot=usableCoverage(data,ridePotFields,500,lastCatalogRows);
+                const ridePotStamp=Date.parse(String(primaryRows.find(row=>row.amvgg_ride_pot_updated_at)?.amvgg_ride_pot_updated_at??''));
+                let ridePotTime=Number.isFinite(ridePotStamp)?ridePotStamp:0;
+                if(!hasNativeRidePot){
+                    let previous;
+                    if(usableCoverage(lastCatalogRows,ridePotFields,500)){
+                        previous={origin:'retained',data:lastCatalogRows};
+                    }else if(origin==='live'&&primaryRows.some(row=>ridePotFields.some(field=>Object.hasOwn(row,field)))){
+                        try{
+                            previous=await firstUsableFeed(fallbacks.slice(0,2),text=>{
+                                const rows=validateCatalogCsv(text);
+                                if(!usableCoverage(rows,ridePotFields,500))throw Error('Incomplete Ride Pot catalog');
+                                return rows;
+                            });
+                        }catch{ /* Continue to the bundled Ride Pot snapshot. */ }
+                    }
+                    if(previous){
+                        const starFields=variantCodes.map(code=>'amvgg_stars_'+code);
+                        data=withProviderRows(data,previous.data,[...ridePotFields,...starFields]);
+                        hasNativeRidePot=true;
+                        const previousStamp=Date.parse(String(previous.data.find(row=>row.amvgg_ride_pot_updated_at)?.amvgg_ride_pot_updated_at??''));
+                        ridePotTime=previous.origin==='retained'?catalogRidePotCapturedAt:Number.isFinite(previousStamp)?previousStamp:0;
+                        sourceStatuses.amvgg=previous.origin;
+                        complete=false;
                     }
                 }
-
-                if(refresh && csvText===catalogLastCsv && (catalogNativeRidePot||catalogRidePotCapturedAt)) {
-                    catalogCheckedAt=Date.now();catalogStatus='checked';updateCatalogBadge();void recordCatalogHistory();void fetchHistory();
-                    return;
-                }
-                const variantCodes=['r0','rf','rr','rfr','n0','nf','nr','nfr','m0','mf','mr','mfr'];
-                const hasNativeRidePot=data.some(row=>variantCodes.some(code=>Number(row['amvgg_ride_pot_'+code])>0));
                 const savedRidePot=hasNativeRidePot?null:await loadRidePotSnapshot();
+                if(!hasNativeRidePot)sourceStatuses.amvgg=savedRidePot?.origin??'unavailable';
+
                 const savedNames=new Set(data.map(row=>catalogPetKey(row.n||row.name)));
                 const catalogRows=savedRidePot?[...data,...savedRidePot.names.filter(name=>!savedNames.has(catalogPetKey(name))).map(n=>({n}))]:data;
                 const nextPets = catalogRows.map(row => {
@@ -2556,14 +2648,31 @@ function validateCatalogCsv(csv){
                 const amvggFields=['av','af_v','ar_v','afrl_v','an_v','an_f_v','an_r_v','anfr_v','am_v','am_f_v','am_r_v','amfr_v'];
                 const coverage=(rows,fields)=>rows.reduce((n,p)=>n+fields.filter(k=>Number(p[k])>0).length,0);
                 if(refresh&&ALL_PETS.length&&(hasNativeRidePot===catalogNativeRidePot?[valueFields,amvggFields]:[valueFields]).some(fields=>coverage(nextPets,fields)<coverage(ALL_PETS,fields)*.8))throw Error("Value coverage dropped; keeping last good catalog");
-                const sheetStamp=Date.parse(String(data.find(row=>row.catalog_updated_at)?.catalog_updated_at??''));
+                const unchanged=refresh&&csvText===catalogLastCsv
+                    &&Object.keys(sourceStatuses).every(source=>sourceStatuses[source]===providerOrigins[source])
+                    &&hasNativeRidePot===catalogNativeRidePot
+                    &&(hasNativeRidePot||catalogRidePotCapturedAt===(savedRidePot?.date??0));
                 catalogUpdatedAt=Number.isFinite(sheetStamp)&&sheetStamp>0?sheetStamp:0;
-                ALL_PETS=nextPets.map(applyDemandSource);catalogLastCsv=csvText;catalogNativeRidePot=hasNativeRidePot;
-                const ridePotStamp=Date.parse(data.find(row=>row.amvgg_ride_pot_updated_at)?.amvgg_ride_pot_updated_at??'');
-                catalogRidePotCapturedAt=hasNativeRidePot?(Number.isFinite(ridePotStamp)?ridePotStamp:0):savedRidePot?.date??0;
+                catalogStatus=fromFallback?'fallback':fromCache?'cached':'checked';
+                providerOrigins=sourceStatuses;
+                if(origin==='live')catalogCheckedAt=Date.now();
+                if(unchanged){
+                    updateCatalogBadge();
+                    void fetchHistory();
+                    return;
+                }
+                ALL_PETS=nextPets.map(applyDemandSource);
+                catalogLastCsv=csvText;
+                lastCatalogRows=data;
+                catalogNativeRidePot=hasNativeRidePot;
+                catalogRidePotCapturedAt=hasNativeRidePot?ridePotTime:savedRidePot?.date??0;
                 recomputeCombinedFactor();
-                if(!fromCache&&!fromFallback){try{localStorage.setItem('calc_master_csv_cache',csvText)}catch{}}
-                catalogStatus=fromFallback?'fallback':fromCache?'cached':'checked';if(!fromCache&&!fromFallback){catalogCheckedAt=Date.now();void recordCatalogHistory();}startLastUpdatedTicker();
+                if(complete&&(origin==='live'||origin==='backup')){
+                    void storeFeed('catalog',csvText);
+                    try{localStorage.setItem('calc_master_csv_cache',csvText)}catch{}
+                }
+                if(origin==='live'&&complete)void recordCatalogHistory();
+                startLastUpdatedTicker();
                 document.getElementById('loadingScreen').style.display = 'none';
 
                 buildDynamicHTT();  // initial HTT from pet data (before history)
@@ -2596,7 +2705,10 @@ function validateCatalogCsv(csv){
             } catch (error) {
                 console.error('Error loading data:', error);
                 if(refresh){
-                    catalogStatus='failed';updateCatalogBadge();
+                    catalogStatus='failed';
+                    providerOrigins=Object.fromEntries(Object.entries(providerOrigins).map(([source,origin])=>[source,origin==='live'?'retained':origin]));
+                    updateCatalogBadge();
+                    void fetchHistory();
                 }else{
                     catalogStatus='failed';updateCatalogBadge();document.querySelector('.loading-text').textContent='Error loading data. Reload to retry.';
                 }
@@ -2992,6 +3104,10 @@ function validateCatalogCsv(csv){
     }
 }
 
+function feedStatusText(origin){
+    return ({live:'published Sheet',cached:'browser copy',backup:'scheduled copy',snapshot:'bundled snapshot',
+        retained:'last good data',mixed:'current and last good records',partial:'partial data',unavailable:'unavailable',checking:'checking'})[origin]??'unavailable';
+}
 function updateCatalogBadge() {
             const badge=document.getElementById('lastUpdatedBadge'),label=document.getElementById('lastUpdatedText');
             if(!badge||!label)return;
@@ -3001,8 +3117,11 @@ function updateCatalogBadge() {
                 'Spreadsheet: '+(catalogStatus==='checked'?'successfully retrieved':catalogStatus==='failed'?'refresh failed; last good data retained if available':catalogStatus==='fallback'?'bundled spreadsheet snapshot':catalogStatus==='cached'?'cached data':'checking'),
                 'Sheet last updated by updater: '+(catalogUpdatedAt?format(catalogUpdatedAt):'unavailable'),
                 'Last successful check: '+(catalogCheckedAt?format(catalogCheckedAt):'not available this session'),
-                'Latest history snapshot: '+(Number.isFinite(history)&&history>0?format(history):'not available'),
-                'Elvebredd and AMVGG upstream update times: not verified. A spreadsheet check is not a provider value update.'
+                'Elvebredd values: '+feedStatusText(providerOrigins.elve),
+                'AMVGG Ride Pot: '+feedStatusText(providerOrigins.amvgg)+(catalogRidePotCapturedAt?' · '+format(catalogRidePotCapturedAt):''),
+                'AMTV demand: '+feedStatusText(providerOrigins.amtv),
+                'History: '+feedStatusText(historyOrigin)+(Number.isFinite(history)&&history>0?' · latest record '+format(history):''),
+                'Retrieving a feed checks availability. The update time comes from the data.'
             ].join('\n');
             badge.style.display='flex';badge.title=detail;
             if(catalogUpdatedAt){
@@ -3279,7 +3398,7 @@ function updateCatalogBadge() {
                 note.textContent='Elvebredd · saved spreadsheet data';
             }
         }
-        function refreshCalcCatalog(){void loadPetData(ALL_PETS.length>0);}
+        function refreshCalcCatalog(){void loadPetData(ALL_PETS.length>0);void fetchHistory(true);}
         // Renders the inventory grid and updates all stat displays.
         // Groups identical pets (same name+type+fly+ride) into stacks shown with x2/x3 badge.
         // Also updates: total value, avg demand, milestone badges, and AI suggestions.
