@@ -304,6 +304,20 @@
         }
         .v-diff { font-weight: 800; font-size: clamp(0.9em, 3vw, 1.2em); margin-bottom: 5px; color: white; }
         .v-sub { color: var(--subtext); font-style: italic; font-size: clamp(0.75em, 2vw, 0.95em); margin-bottom: 18px; line-height: 1.4; padding: 0 10px; }
+        .trade-advice { margin: -4px 0 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 12px; text-align: left; }
+        .trade-advice[hidden] { display: none; }
+        .trade-advice-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: .88rem; }
+        .trade-advice-header strong[data-tone="go"] { color: var(--win); }
+        .trade-advice-header strong[data-tone="pass"] { color: var(--lose); }
+        .trade-advice-header strong[data-tone="wait"] { color: var(--text); }
+        .trade-advice button { color: var(--accent); background: transparent; border: 0; padding: 4px; font: inherit; cursor: pointer; }
+        .trade-advice p { margin: 4px 0 0; color: var(--subtext); font-size: .77rem; line-height: 1.3; }
+        #tradeAdviceDetails h3 { margin: 16px 0 4px; font-size: .95rem; }
+        #tradeAdviceDetails li { margin: 8px 0; line-height: 1.45; font-size: .88rem; overflow-wrap: anywhere; }
+        @media(max-width: 600px) {
+            .verdict-box:has(.trade-advice:not([hidden])) .gauge-wrapper { height: 12px; margin-bottom: 8px; }
+            .verdict-box:has(.trade-advice:not([hidden])) .v-sub { margin-bottom: 8px; }
+        }
         .switches { display: inline-flex; background: #0f172a; padding: 5px; border-radius: 25px; align-items: center; gap: 10px; }
         .sw-btn { background: transparent; border: none; color: var(--subtext); padding: 8px 24px; border-radius: 20px; cursor: pointer; font-weight: 800; }
         .sw-btn.active { background: var(--accent); color: white; }
@@ -1514,6 +1528,13 @@
         <div id="vSub" class="v-sub">Add pets to calculate trade results</div>
         <!-- Mobile-only speed+flip info (hidden on desktop via CSS) -->
         <div id="verdictMobileInfo" class="verdict-mobile-info"></div>
+        <section class="trade-advice" id="tradeAdvice" hidden aria-label="Trade recommendation">
+            <div class="trade-advice-header">
+                <strong id="tradeAdviceLabel" aria-live="polite"></strong>
+                <button type="button" id="tradeAdviceOpen" onclick="document.getElementById('tradeAdviceDialog').showModal()">Why?</button>
+            </div>
+            <p id="tradeAdviceReason"></p>
+        </section>
         <div class="switches">
             <button class="sw-btn active" id="btnValue" onclick="setMode('value')">Value</button>
             <button class="sw-btn" id="btnBaseless" onclick="setMode('baseless')">Baseless</button>
@@ -1705,16 +1726,25 @@
         // Fetches historical price and demand data from the second Google Sheet.
         // Populates HISTORY_DATA used by the graph overlay. Also calls
         // buildManipCache() to detect pets with suspicious price movement patterns.
-        let PROVIDER_HISTORY=[],historyFetchedAt=0;
-async function fetchHistory() {
-    if (HISTORY_DATA.length > 0 && Date.now()-historyFetchedAt<300000) {
-        console.log("📦 History already loaded:", HISTORY_DATA.length, "records");
-        return;
+        let PROVIDER_HISTORY=[],historyFetchedAt=0,historyPending=null,historyChecked=false;
+function fetchHistory(){
+    if (Date.now()-historyFetchedAt<300000) return Promise.resolve();
+    if (!historyPending) {
+        historyPending=loadHistory().finally(()=>{
+            historyChecked=true;
+            historyPending=null;
+            adviceHistory=null;
+            renderTradeAdvice();
+        });
     }
+    return historyPending;
+}
+
+async function loadHistory() {
     
     try {
         console.log("🔄 Fetching history from:", HISTORY_CSV_URL);
-        const response = await fetch(HISTORY_CSV_URL + "&t=" + Date.now());
+        const response = await fetch(HISTORY_CSV_URL + "&t=" + Date.now(),{signal:AbortSignal.timeout(20000)});
         
         if (!response.ok) {
             throw new Error(`HTTP ${response.status}: ${response.statusText}`);
@@ -1753,7 +1783,6 @@ async function fetchHistory() {
         
     } catch (e) { 
         console.error("❌ History fetch failed:", e);
-        HISTORY_DATA = [];
     }
 }
 
@@ -1855,7 +1884,7 @@ async function openGraph(petData) {
         await Promise.all([fetchHistory(),catalogHistoryWrite]);
         if(token!==graphOpenToken||document.getElementById('graphOverlay').style.display==='none')return;
         renderPetMarketData(petData);
-        const {variant,points,demandMax}=mod.buildSeries(petData,mode,HISTORY_DATA,mod.readObservations(),PROVIDER_HISTORY,selectedDemandSource);
+        const {variant,points,demandMax}=mod.buildSeries(petData,mode,HISTORY_DATA,mod.readObservations(),PROVIDER_HISTORY,selectedDemandSource,combinedFactor);
         title.textContent=String(petData.n).toUpperCase()+' · '+variant+' · '+sourceLabel;
         const values=points.filter(p=>p.value!==null);
         const demands=points.filter(p=>p.demand!==null);
@@ -1868,7 +1897,7 @@ async function openGraph(petData) {
             if(values.length>1)add('Recorded change: '+((last.value-first.value)/first.value*100).toFixed(2)+'%');
         }
         if(mode==='baseless')add('AMVGG history includes saved observations and dated AMVGG imports when available.');
-        else if(mode==='combined')add('Combined history uses paired observations and the conversion factor recorded at that time; older Elve-only snapshots are excluded.');
+        else if(mode==='combined')add('Combined history averages overlapping Elvebredd and AMVGG prices on the current Elvebredd scale. Observations more than 21 days apart are left unpaired.');
         else add('Elvebredd history includes dated provider imports, saved spreadsheet history, and subsequent observations for the selected variant.');
         add('Provider imports use the supplied dates. Spreadsheet observations use the date they were recorded, including recent observations saved in this browser.');
         if(mode!=='combined'){
@@ -2372,7 +2401,7 @@ function validateCatalogCsv(csv){
         let catalogHistoryWrite=Promise.resolve();
         function recordCatalogHistory(){
             const pets=ALL_PETS,checkedAt=catalogCheckedAt,factor=combinedFactor;
-            catalogHistoryWrite=catalogHistoryWrite.then(async()=>{const mod=await import('./src/v2/pet-history.mjs');mod.recordObservation(pets,checkedAt,factor)}).catch(e=>console.warn('History snapshot not saved',e));
+            catalogHistoryWrite=catalogHistoryWrite.then(async()=>{const mod=await import('./src/v2/pet-history.mjs');mod.recordObservation(pets,checkedAt,factor);adviceHistory=null;renderTradeAdvice()}).catch(e=>console.warn('History snapshot not saved',e));
             return catalogHistoryWrite;
         }
         let selectedDemandSource=(()=>{try{const x=JSON.parse(localStorage.getItem('tradeData')||'{}').demandSource;return ['amtv','amvgg','elve'].includes(x)?x:'amtv'}catch{return 'amtv'}})();
@@ -2408,7 +2437,7 @@ function validateCatalogCsv(csv){
                 }
 
                 if(refresh && csvText===catalogLastCsv) {
-                    catalogCheckedAt=Date.now();catalogStatus='checked';updateCatalogBadge();void recordCatalogHistory();
+                    catalogCheckedAt=Date.now();catalogStatus='checked';updateCatalogBadge();void recordCatalogHistory();void fetchHistory();
                     return;
                 }
                 const nextPets = data.map(row => ({
@@ -2470,8 +2499,8 @@ function validateCatalogCsv(csv){
                 document.getElementById('loadingScreen').style.display = 'none';
 
                 buildDynamicHTT();  // initial HTT from pet data (before history)
+                void fetchHistory();
                 if(!refresh){
-                    fetchHistory();
                     restoreTrade();
                 }else{
                     // Preserve live calculator edits and exact variants; update only market fields.
@@ -3497,38 +3526,6 @@ function updateCatalogBadge() {
             return trendVelocityCache.get(key);
         }
 
-        // Detects a SUSTAINED downward value trend — not a blip, but a consistent slope.
-        // Requires at least 5 data points. Splits history into thirds and checks that
-        // each third is lower than the previous. Also checks overall decline is >10%.
-        // Returns { falling: bool, pctDrop: number, periods: number }
-        function getSustainedFallTrend(petName) {
-            const records = HISTORY_DATA.filter(r =>
-                (r.name || r['pet name'] || '').toLowerCase().trim() === (petName || '').toLowerCase().trim()
-            );
-            const vals = records.map(r => parseFloat(r.v) || 0).filter(v => v > 0);
-            if (vals.length < 3) return { falling: false, pctDrop: 0 };
-
-            // Split into thirds (min 1 per section)
-            const third = Math.max(1, Math.floor(vals.length / 3));
-            const early  = vals.slice(0, third);
-            const mid    = vals.slice(third, third * 2);
-            const recent = vals.slice(third * 2);
-
-            const avgEarly  = early.reduce((a,b)=>a+b,0) / early.length;
-            const avgMid    = mid.reduce((a,b)=>a+b,0) / mid.length;
-            const avgRecent = recent.reduce((a,b)=>a+b,0) / recent.length;
-
-            // Sustained = each period is lower than the previous
-            const isDownward = avgMid < avgEarly && avgRecent < avgMid;
-            const pctDrop = avgEarly > 0 ? ((avgEarly - avgRecent) / avgEarly) * 100 : 0;
-
-            // Only flag if the overall drop is meaningful (>10%) and it's consistently down
-            return {
-                falling: isDownward && pctDrop > 10,
-                pctDrop: parseFloat(pctDrop.toFixed(1))
-            };
-        }
-
         // ── ACCEPTANCE PROBABILITY MODEL ──────────────────────────────────
         // Estimates % chance a target owner actually accepts your offer.
         // Research-based model incorporating Adopt Me community trading psychology,
@@ -4475,32 +4472,92 @@ function updateCatalogBadge() {
             vDiff.innerText = `Difference: ${diff > 0 ? "+" : ""}${diff.toFixed(2)} (${(pDiff * 100).toFixed(1)}%)`;
             if (isTrap) gaugeBar.classList.add('trap-active'); else gaugeBar.classList.remove('trap-active');
 
-            // ── Sustained falling value warning ──────────────────────────
-            // Check every pet on side B (what you're receiving) for a consistent
-            // downward slope across the full history — not a blip, a real trend.
-            if (state.B.length > 0) {
-                const fallingPets = state.B
-                    .map(p => ({ p, trend: getSustainedFallTrend(p.n) }))
-                    .filter(x => x.trend.falling);
-
-                if (fallingPets.length > 0) {
-                    const names = fallingPets.map(x => `${x.p.n} (−${x.trend.pctDrop}%)`).join(', ');
-                    const current = vSub.innerText;
-                    vSub.innerHTML = current +
-                        `<div style="margin-top:8px;padding:6px 10px;background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.35);border-radius:8px;font-size:0.85em;color:#fca5a5;font-style:normal">
-                            ⚠️ <b>Sustained value drop:</b> ${names} — consistent downward slope across full history, not a temporary dip. Verify current value before accepting.
-                        </div>`;
-                }
-            }
-
             if(!demandKnown){const warning=document.createElement('p');warning.textContent='Demand is incomplete. Treat this as a value-only result.';vSub.append(warning);}
             updateVerdictExtras();
+        }
+
+        let adviceModules=null,adviceHistory=null,adviceLoading=false,adviceFailed=false;
+        function renderTradeAdvice(){
+            const panel=document.getElementById('tradeAdvice');
+            if(!panel)return;
+            panel.hidden=!state.A.length||!state.B.length;
+            if(panel.hidden){
+                const dialog=document.getElementById('tradeAdviceDialog');
+                if(dialog.open)dialog.close();
+                return;
+            }
+            const label=document.getElementById('tradeAdviceLabel');
+            const reason=document.getElementById('tradeAdviceReason');
+            const open=document.getElementById('tradeAdviceOpen');
+            if(!adviceModules||!historyChecked){
+                label.dataset.tone='wait';
+                label.textContent=adviceFailed?'Recommendation unavailable':'Checking price history…';
+                reason.textContent='';
+                open.hidden=true;
+                if(!adviceModules&&!adviceLoading&&!adviceFailed){
+                    adviceLoading=true;
+                    Promise.all([import('./src/v2/trade-advice.mjs'),import('./src/v2/pet-history.mjs')])
+                        .then(modules=>{adviceModules=modules})
+                        .catch(error=>{adviceFailed=true;console.warn('Trade recommendation unavailable',error)})
+                        .finally(()=>{adviceLoading=false;renderTradeAdvice()});
+                }
+                return;
+            }
+            const [advisor,petHistory]=adviceModules;
+            const now=Date.now();
+            adviceHistory??=advisor.createHistoryLookup(
+                HISTORY_DATA,PROVIDER_HISTORY,petHistory.readObservations(),combinedFactor,now
+            );
+            const result=advisor.evaluateTradeAdvice(state.A,state.B,{
+                value:exactPetValue,demand:exactDemand,history:adviceHistory,factor:combinedFactor,sheetUpdatedAt:catalogUpdatedAt,now
+            });
+            label.textContent=result.label;
+            label.dataset.tone=result.tone;
+            reason.textContent=result.reason;
+            open.hidden=false;
+            const details=document.getElementById('tradeAdviceDetails');
+            const node=(tag,text)=>{
+                const el=document.createElement(tag);el.textContent=text;return el;
+            };
+            const pct=value=>value===null?'unavailable':(value>=0?'+':'')+(value*100).toFixed(1)+'%';
+            details.replaceChildren(
+                node('p',result.label+' · '+result.reason),
+                node('p','Elvebredd '+pct(result.elveGain)+' · AMVGG '+pct(result.amvggGain)+' · Combined '+pct(result.comparable?result.gain:null)),
+                node('p',result.demandChange===null?'Demand comparison unavailable':('Demand change '+(result.demandChange>=0?'+':'')+result.demandChange.toFixed(1)+' points out of 10'))
+            );
+            for(const [index,side] of result.sides.entries()){
+                details.append(node('h3',index===0?'You give':'You receive'));
+                const items=document.createElement('ul');
+                const variants=new Map();
+                for(const {history} of side){
+                    const key=JSON.stringify([history.name,history.variant]);
+                    const existing=variants.get(key);
+                    variants.set(key,{history,count:(existing?.count??0)+1});
+                }
+                for(const {history,count} of variants.values()){
+                    const row=node('li',count+' × '+history.name+' · '+history.variant);
+                    const jump=Math.max(history.elve.spike??0,history.amvgg.spike??0,history.paired.spike??0);
+                    const flags=[
+                        history.recent?'Recently tracked':null,
+                        history.spike?'Possible price spike '+pct(jump):null,
+                        history.rising?'Steady rise across paired history':null,
+                        history.falling?'Sustained decline':null
+                    ].filter(Boolean);
+                    if(flags.length)row.append(node('div',flags.join(' · ')));
+                    for(const [source,stats] of [['Elvebredd',history.elve],['AMVGG',history.amvgg],['Combined',history.paired]]){
+                        row.append(node('div',source+' · '+advisor.describeHistory(stats)));
+                    }
+                    items.append(row);
+                }
+                details.append(items);
+            }
+            details.append(node('p','Combined history averages available prices from both providers after converting AMVGG to the Elvebredd scale. The first recorded date is based on saved history.'));
         }
 
         // Master render function for the Value Calculator tab.
         // Repaints both trade panels (A = You Give, B = You Get),
         // recalculates the verdict, and updates the trade speed suggestions.
-        function render() { renderSide('A'); renderSide('B'); calculate(); updateTradeSuggestions(); updateTradeTargets(); }
+        function render() { renderSide('A'); renderSide('B'); calculate(); renderTradeAdvice(); updateTradeSuggestions(); updateTradeTargets(); }
         function setMode(m){
             if(!['value','baseless','combined'].includes(m))return;
             state.mode=m;syncSourceButtons();render();saveTrade();
@@ -8883,6 +8940,12 @@ if (verdict && verdict.label !== '?') {
         <div class="mobile-ctx-item" onclick="mobileCtxAction('dupe')">⧉ Duplicate Pet</div>
         <div class="mobile-ctx-item" onclick="mobileCtxAction('remove')" style="color:#f87171">✕ Remove Pet</div>
     </div>
+
+    <dialog class="calc-dialog" id="tradeAdviceDialog" aria-labelledby="tradeAdviceTitle">
+        <h2 id="tradeAdviceTitle">Trade recommendation</h2>
+        <div id="tradeAdviceDetails"></div>
+        <div class="actions"><button type="button" onclick="this.closest('dialog').close()">Close</button></div>
+    </dialog>
 
     <dialog class="calc-dialog" id="companionSetup">
         <h2>Set up Trade Companion</h2>

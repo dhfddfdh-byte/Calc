@@ -24,7 +24,25 @@ export function appendObservation(previous,next,limit=12){
  if(last&&JSON.stringify(last.items)===JSON.stringify(next.items)&&last.factor===next.factor)return valid;
  return [...valid,next].slice(-limit);
 }
-export function buildSeries(pet,mode,legacy=[],observations=[],providerRows=[],demandSource=mode==='baseless'?'amvgg':'amtv'){
+// Pair the most recent observations at each date using only information
+// available on that date. Gaps longer than three weeks stay unpaired.
+export function combineValueHistory(elve,amvgg,factor){
+ const scale=number(factor);
+ if(scale===null)return [];
+ const a=elve.filter(p=>number(p.value)!==null),b=amvgg.filter(p=>number(p.value)!==null);
+ const combined=[];
+ let i=0,j=0,e=null,m=null;
+ while(i<a.length||j<b.length){
+  const t=Math.min(a[i]?.t??Infinity,b[j]?.t??Infinity);
+  if(a[i]?.t===t)e=a[i++];
+  if(b[j]?.t===t)m=b[j++];
+  if(e&&m&&t-Math.min(e.t,m.t)<=21*86400000){
+   combined.push({t,value:(e.value+m.value*scale)/2,origin:'Elvebredd and AMVGG'});
+  }
+ }
+ return combined;
+}
+export function buildSeries(pet,mode,legacy=[],observations=[],providerRows=[],demandSource=mode==='baseless'?'amvgg':'amtv',conversionFactor=null){
  const stage=stages.includes(pet.type)?pet.type:'reg',i=(pet.f_st?1:0)+(pet.r_st?2:0),stageIndex=stages.indexOf(stage);
  const source=mode==='baseless'?'amvgg':mode==='combined'?'combined':'elve';
  const eKey=keys.elve[stage][i],aKey=keys.amvgg[stage][i],eIndex=fields.indexOf(eKey),aIndex=fields.indexOf(aKey);
@@ -37,8 +55,8 @@ export function buildSeries(pet,mode,legacy=[],observations=[],providerRows=[],d
  for(const snap of observations){
   const row=snap.items&&Object.hasOwn(snap.items,name)?snap.items[name]:null,t=snap.checkedAt;
   if(!Array.isArray(row)||!Number.isFinite(t))continue;
-  const e=number(row[eIndex]),a=number(row[aIndex]),f=number(snap.factor);
-  const v=source==='elve'?e:source==='amvgg'?a:e!==null&&a!==null&&f!==null?(e+a*f)/2:null;
+  const e=number(row[eIndex]),a=number(row[aIndex]);
+  const v=source==='elve'?e:source==='amvgg'?a:null;
   const d=demandSource==='amvgg'?stars(row[27+stageIndex]):demandSource==='elve'?demand(row[30+stageIndex]):demand(row[24+stageIndex]);
   if(v!==null||d!==null)points.set(t,{t,value:v,demand:d,origin:'Sheet observation'});
  }
@@ -54,6 +72,14 @@ export function buildSeries(pet,mode,legacy=[],observations=[],providerRows=[],d
   if(v===null&&d===null)continue;
   const old=points.get(t);
   points.set(t,{t,value:v??old?.value??null,demand:d??old?.demand??null,origin:String(r.provider_origin||'Provider observation')});
+ }
+ if(source==='combined'){
+  const elve=buildSeries(pet,'value',legacy,observations,providerRows,'elve').points;
+  const amvgg=buildSeries(pet,'baseless',[],observations,providerRows,'amvgg').points;
+  const factor=number(conversionFactor)??number(observations.at(-1)?.factor);
+  for(const point of combineValueHistory(elve,amvgg,factor)){
+   points.set(point.t,{...point,demand:points.get(point.t)?.demand??null});
+  }
  }
  return {source,variant:(stage==='neon'?'N':stage==='mega'?'M':'')+(pet.f_st?'F':'')+(pet.r_st?'R':'')||'Regular',points:[...points.values()].sort((a,b)=>a.t-b.t),demandMax:demandSource==='amvgg'?3:10};
 }
