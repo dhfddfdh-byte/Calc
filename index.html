@@ -1064,7 +1064,7 @@
   <button class="vlist-type-btn" id="vVarFR"   onclick="setVListVariant('value','fr')">FR</button>
 </div>
 <select id="listValueSource" aria-label="Value source" onchange="setMode(this.value)" style="background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:6px">
-    <option value="value">Elvebredd</option><option value="baseless">AMVGG (Frost)</option><option value="combined">Combined estimate</option>
+    <option value="value">Elvebredd</option><option value="baseless">AMVGG (Ride Pot)</option><option value="combined">Combined estimate</option>
 </select>
 <input class="vlist-search" id="valueListSearch" placeholder="Search pets..." oninput="renderValueList()">
                 <div style="display:flex;align-items:center;gap:6px;background:#0f172a;border:1.5px solid var(--accent);border-radius:8px;padding:4px 10px">
@@ -1304,7 +1304,7 @@
                     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0">
                         <label for="calcValueSource">Value source</label>
                         <select id="calcValueSource" onchange="setMode(this.value)" style="background:var(--card);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px">
-                            <option value="value">Elvebredd (Value)</option><option value="baseless">AMVGG (Frost)</option><option value="combined">Combined (estimated)</option>
+                            <option value="value">Elvebredd (Value)</option><option value="baseless">AMVGG (Ride Pot)</option><option value="combined">Combined (estimated)</option>
                         </select>
                         <button type="button" class="nav-btn" onclick="refreshCalcCatalog()">Refresh data</button>
                     </div>
@@ -1542,7 +1542,7 @@
         <div id="verdictMobileInfo" class="verdict-mobile-info"></div>
         <div class="switches">
             <button class="sw-btn active" id="btnValue" onclick="setMode('value')">Value</button>
-            <button class="sw-btn" id="btnBaseless" onclick="setMode('baseless')">Frost</button>
+            <button class="sw-btn" id="btnBaseless" onclick="setMode('baseless')">Ride Pot</button>
             <button class="save-trade-btn" onclick="logCurrentTrade()">Save to History</button>
         </div>
     </div>  <!-- end tabCalc -->
@@ -1862,10 +1862,10 @@ function renderPetMarketData(petData){
     root.append(make('p','Demand source: '+demandSourceLabel()));
     const table=document.createElement('table');table.style.cssText='width:100%;border-collapse:collapse;margin:12px 0;font-size:.82em;text-align:left';
     const addRow=(cells,header=false,selected=false)=>{const tr=document.createElement('tr');if(selected)tr.style.background='var(--card-bg)';for(const t of cells){const c=document.createElement(header?'th':'td');c.append(t);c.style.cssText='padding:8px 5px;border-bottom:1px solid var(--border)';tr.append(c)}table.append(tr)};
-    addRow(['Variant','Elve (saved)','AMVGG Frost','Combined','Demand'],true);
+    addRow(['Variant','Elve (saved)','AMVGG Ride Pot','Combined','Demand'],true);
     for(const [type,label] of [['reg','Normal'],['neon','Neon'],['mega','Mega']])for(const [f,r,suffix] of [[false,false,''],[true,false,' F'],[false,true,' R'],[true,true,' FR']]){
         const pet={...base,type,f_st:f,r_st:r};
-        addRow([label+suffix,fmt(exactPetValue(pet,'value')),fmt(exactPetValue(pet,'baseless')),fmt(exactPetValue(pet,'combined')),petDemandLabel(pet)],false,(petData.type||'reg')===type&&!!petData.f_st===f&&!!petData.r_st===r);
+        addRow([label+suffix,fmt(exactPetValue(pet,'value')),displayPetValue(exactPetValue(pet,'baseless'),'baseless'),fmt(exactPetValue(pet,'combined')),petDemandLabel(pet)],false,(petData.type||'reg')===type&&!!petData.f_st===f&&!!petData.r_st===r);
     }
     root.append(table);
     const star=base[(petData.type==='neon'?'aDemandNe':petData.type==='mega'?'aDemandM':'aDemandN')];
@@ -1877,7 +1877,7 @@ function renderPetMarketData(petData){
 }
 async function openGraph(petData) {
     const token=++graphOpenToken,mode=state.mode;
-    const sourceLabel=mode==='baseless'?'AMVGG Frost':mode==='combined'?'Combined estimate':'Elvebredd';
+    const sourceLabel=mode==='baseless'?'AMVGG Ride Pot':mode==='combined'?'Combined estimate':'Elvebredd';
     const title=document.getElementById('graphTitle'),empty=document.getElementById('petHistoryEmpty'),canvas=document.getElementById('petChart'),analysis=document.getElementById('trendAnalysis');
     title.textContent=String(petData.n).toUpperCase()+' · '+sourceLabel;
     document.getElementById('graphOverlay').style.display='flex';
@@ -1889,7 +1889,7 @@ async function openGraph(petData) {
         await Promise.all([fetchHistory(),catalogHistoryWrite]);
         if(token!==graphOpenToken||document.getElementById('graphOverlay').style.display==='none')return;
         renderPetMarketData(petData);
-        const {variant,points,demandMax}=mod.buildSeries(petData,mode==='baseless'?'frost':mode,HISTORY_DATA,mod.readObservations(),PROVIDER_HISTORY,demandHistorySource(),combinedFactor);
+        const {variant,points,demandMax}=mod.buildSeries(petData,mode==='baseless'?'ride-pot':mode,HISTORY_DATA,mod.readObservations(),PROVIDER_HISTORY,demandHistorySource(),combinedFactor);
         title.textContent=String(petData.n).toUpperCase()+' · '+variant+' · '+sourceLabel;
         const values=points.filter(p=>p.value!==null);
         const demands=points.filter(p=>p.demand!==null);
@@ -1901,7 +1901,7 @@ async function openGraph(petData) {
             add('Latest recorded value: '+last.value.toLocaleString(undefined,{maximumFractionDigits:4})+' · '+new Date(last.t).toLocaleString());
             if(values.length>1)add('Recorded change: '+((last.value-first.value)/first.value*100).toFixed(2)+'%');
         }
-        if(mode==='baseless')add('AMVGG history includes saved observations and dated AMVGG imports when available.');
+        if(mode==='baseless')add('Ride Pot history uses observations and imports recorded in Ride Pot units.');
         else if(mode==='combined')add('Combined history averages overlapping Elvebredd and AMVGG prices on the current Elvebredd scale. Observations more than 21 days apart are left unpaired.');
         else add('Elvebredd history includes dated provider imports, saved spreadsheet history, and subsequent observations for the selected variant.');
         add('Provider imports use the supplied dates. Spreadsheet observations use the date they were recorded, including recent observations saved in this browser.');
@@ -2063,7 +2063,7 @@ async function openGraph(petData) {
             document.getElementById('infoOverlay').style.display = 'flex';
             const marketGuide=document.createElement('p');
             marketGuide.className='info-val';
-            marketGuide.textContent='Value uses Elvebredd. Frost uses AMVGG with Fly Ride Frost Dragon at 1. Combined compares both on a common scale. Pick AMTV, AMVGG stars, or both in Settings. Open Why? under the trade recommendation for variant-specific history and risk. Inventory Trend Health also uses recorded price rises, declines, and spikes.';
+            marketGuide.textContent='Value uses Elvebredd. Ride Pot uses AMVGG’s Ride Pot values. Older Frost prices stay in their original units. Combined compares both on a common scale. Pick AMTV, AMVGG stars, or both in Settings. Open Why? under the trade recommendation for variant-specific history and risk. Inventory Trend Health also uses recorded price rises, declines, and spikes.';
             body.prepend(marketGuide);
 
         }
@@ -2407,11 +2407,28 @@ function validateCatalogCsv(csv){
         //   4. Call restoreTrade() to reload last session from localStorage
         //   5. Trigger render() and any tab-specific render (value, demand, trades)
         let catalogRefreshBusy=false, catalogLastCsv=null, catalogRefreshTimer=null;
-        let catalogNativeFrost=false;
+        let catalogNativeRidePot=false, catalogRidePotCapturedAt=0, ridePotSnapshot=null;
+        function catalogPetKey(name){return String(name??'').normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ');}
+        async function loadRidePotSnapshot(){
+            if(ridePotSnapshot)return ridePotSnapshot;
+            try{
+                const response=await fetch('./data/amvgg-ride-pot.json',{signal:AbortSignal.timeout(6000)});
+                if(!response.ok)throw Error('Ride Pot snapshot HTTP '+response.status);
+                const {capturedAt,items}=await response.json();
+                const date=Date.parse(capturedAt);
+                const entries=Object.entries(items??{}).filter(([,row])=>Array.isArray(row)&&row.length===24);
+                if(!Number.isFinite(date)||entries.length<500)throw Error('Invalid Ride Pot snapshot');
+                ridePotSnapshot={date,items:new Map(entries.map(([name,row])=>[catalogPetKey(name),row])),names:entries.map(([name])=>name)};
+                return ridePotSnapshot;
+            }catch(error){
+                console.warn('Ride Pot snapshot unavailable',error);
+                return null;
+            }
+        }
         let catalogUpdatedAt=0,catalogCheckedAt=0,catalogStatus='checking',catalogTicker=null;
         let catalogHistoryWrite=Promise.resolve();
         function recordCatalogHistory(){
-            const pets=ALL_PETS,checkedAt=catalogCheckedAt,factor=combinedFactor,amvggUnit=catalogNativeFrost?'amvgg-frost':null;
+            const pets=ALL_PETS,checkedAt=catalogCheckedAt,factor=combinedFactor,amvggUnit=catalogNativeRidePot?'amvgg-ride-pot':null;
             catalogHistoryWrite=catalogHistoryWrite.then(async()=>{const mod=await import('./src/v2/pet-history.mjs');mod.recordObservation(pets,checkedAt,factor,undefined,amvggUnit);adviceHistory=null;renderTradeAdvice()}).catch(e=>console.warn('History snapshot not saved',e));
             return catalogHistoryWrite;
         }
@@ -2475,70 +2492,75 @@ function validateCatalogCsv(csv){
                     }
                 }
 
-                if(refresh && csvText===catalogLastCsv) {
+                if(refresh && csvText===catalogLastCsv && (catalogNativeRidePot||catalogRidePotCapturedAt)) {
                     catalogCheckedAt=Date.now();catalogStatus='checked';updateCatalogBadge();void recordCatalogHistory();void fetchHistory();
                     return;
                 }
-                const frostFields=['r0','rf','rr','rfr','n0','nf','nr','nfr','m0','mf','mr','mfr'];
-                const hasNativeFrost=data.some(row=>frostFields.some(code=>Number(row['amvgg_frost_'+code])>0));
-                const legacyFrostAnchor=Number(data.find(row=>String(row.n).trim().toLowerCase()==='frost dragon')?.afrl_v)||0;
-                const frost=(row,code,legacy)=>hasNativeFrost
-                    ?Number(row['amvgg_frost_'+code])||0
-                    :legacyFrostAnchor>0?(Number(row[legacy])||0)/legacyFrostAnchor:0;
-                const nextPets = data.map(row => ({
-                    n: row.n || row.name || '',
-                    d: row.d || 0,
-                    nd: row.nd || 0,
-                    md: row.md || 0,
-                    f: row.f || 0,
-                    v: row.v || 0,
-                    f_v: row.f_v || 0,
-                    r_v: row.r_v || 0,
-                    fr_v: row.fr_v || 0,
-                    n_v: row.n_v || 0,
-                    n_f_v: row.n_f_v || 0, 
-                    n_r_v: row.n_r_v || 0, 
-                    nfr_v: row.nfr_v || 0,
-                    m_v: row.m_v || 0,
-                    m_f_v: row.m_f_v || 0, 
-                    m_r_v: row.m_r_v || 0, 
-                    mfr_v: row.mfr_v || 0,
-                    nfr_f: row.nfr_f || 0,
-                    mfr_f: row.mfr_f || 0,
-                    // AMVGG Frost values
-                    av:      frost(row,'r0','av'),
-                    af_v:    frost(row,'rf','af_v'),
-                    ar_v:    frost(row,'rr','ar_v'),
-                    afrl_v:  frost(row,'rfr','afrl_v'),
-                    an_v:    frost(row,'n0','an_v'),
-                    an_f_v:  frost(row,'nf','an_f_v'),
-                    an_r_v:  frost(row,'nr','an_r_v'),
-                    anfr_v:  frost(row,'nfr','anfr_v'),
-                    am_v:    frost(row,'m0','am_v'),
-                    am_f_v:  frost(row,'mf','am_f_v'),
-                    am_r_v:  frost(row,'mr','am_r_v'),
-                    amfr_v:  frost(row,'mfr','amfr_v'),
-                    elve_d: row.elve_d??null,
-                    elve_nd: row.elve_nd??null,
-                    elve_md: row.elve_md??null,
-                    amvggStars:hasNativeFrost?frostFields.map(code=>Number(row['amvgg_stars_'+code])||null):null,
-                    aDemandN: parseDemandStars(row.a_demand_n),
-                    aDemandNe: parseDemandStars(row.a_demand_ne),
-                    aDemandM: parseDemandStars(row.a_demand_m),
-                    cat: String(row.categories || row.rarity || '').toLowerCase().replace(/[<>&"\\]/g,''),
-                    vt: String(row['value trend'] || row['vt'] || '').replace(/[<>&"\\]/g,''), 
-                    dt: String(row['demand trend'] || row['dt'] || '').replace(/[<>&"\\]/g,'')
-                })).filter(p => typeof p.n==='string' && p.n.length > 0 && p.n.length<=120 && !/[<>&"\x00-\x1f\\]/.test(p.n));
+                const variantCodes=['r0','rf','rr','rfr','n0','nf','nr','nfr','m0','mf','mr','mfr'];
+                const hasNativeRidePot=data.some(row=>variantCodes.some(code=>Number(row['amvgg_ride_pot_'+code])>0));
+                const savedRidePot=hasNativeRidePot?null:await loadRidePotSnapshot();
+                const savedNames=new Set(data.map(row=>catalogPetKey(row.n||row.name)));
+                const catalogRows=savedRidePot?[...data,...savedRidePot.names.filter(name=>!savedNames.has(catalogPetKey(name))).map(n=>({n}))]:data;
+                const nextPets = catalogRows.map(row => {
+                    const snapshotRow=savedRidePot?.items.get(catalogPetKey(row.n||row.name));
+                    const ridePot=(code,index)=>Number(hasNativeRidePot?row['amvgg_ride_pot_'+code]:snapshotRow?.[index])||0;
+                    return {
+                        n: row.n || row.name || '',
+                        d: row.d || 0,
+                        nd: row.nd || 0,
+                        md: row.md || 0,
+                        f: row.f || 0,
+                        v: row.v || 0,
+                        f_v: row.f_v || 0,
+                        r_v: row.r_v || 0,
+                        fr_v: row.fr_v || 0,
+                        n_v: row.n_v || 0,
+                        n_f_v: row.n_f_v || 0,
+                        n_r_v: row.n_r_v || 0,
+                        nfr_v: row.nfr_v || 0,
+                        m_v: row.m_v || 0,
+                        m_f_v: row.m_f_v || 0,
+                        m_r_v: row.m_r_v || 0,
+                        mfr_v: row.mfr_v || 0,
+                        nfr_f: row.nfr_f || 0,
+                        mfr_f: row.mfr_f || 0,
+                        // AMVGG Ride Pot values
+                        av:      ridePot('r0',0),
+                        af_v:    ridePot('rf',1),
+                        ar_v:    ridePot('rr',2),
+                        afrl_v:  ridePot('rfr',3),
+                        an_v:    ridePot('n0',4),
+                        an_f_v:  ridePot('nf',5),
+                        an_r_v:  ridePot('nr',6),
+                        anfr_v:  ridePot('nfr',7),
+                        am_v:    ridePot('m0',8),
+                        am_f_v:  ridePot('mf',9),
+                        am_r_v:  ridePot('mr',10),
+                        amfr_v:  ridePot('mfr',11),
+                        elve_d: row.elve_d??null,
+                        elve_nd: row.elve_nd??null,
+                        elve_md: row.elve_md??null,
+                        amvggStars:hasNativeRidePot?variantCodes.map(code=>Number(row['amvgg_stars_'+code])||null):snapshotRow?.slice(12)??null,
+                        aDemandN: snapshotRow?.[15]??parseDemandStars(row.a_demand_n),
+                        aDemandNe: snapshotRow?.[19]??parseDemandStars(row.a_demand_ne),
+                        aDemandM: snapshotRow?.[23]??parseDemandStars(row.a_demand_m),
+                        cat: String(row.categories || row.rarity || '').toLowerCase().replace(/[<>&"\\]/g,''),
+                        vt: String(row['value trend'] || row['vt'] || '').replace(/[<>&"\\]/g,''),
+                        dt: String(row['demand trend'] || row['dt'] || '').replace(/[<>&"\\]/g,'')
+                    };
+                }).filter(p => typeof p.n==='string' && p.n.length > 0 && p.n.length<=120 && !/[<>&"\x00-\x1f\\]/.test(p.n));
                 const unique=new Set(nextPets.map(p=>p.n));
                 if(nextPets.length<100||unique.size!==nextPets.length)throw Error("Invalid or duplicate catalog entries");
                 if(refresh&&ALL_PETS.length&&nextPets.length<ALL_PETS.length*.8)throw Error("Catalog shrank by more than 20%");
                 const valueFields=['v','f_v','r_v','fr_v','n_v','n_f_v','n_r_v','nfr_v','m_v','m_f_v','m_r_v','mfr_v'];
                 const amvggFields=['av','af_v','ar_v','afrl_v','an_v','an_f_v','an_r_v','anfr_v','am_v','am_f_v','am_r_v','amfr_v'];
                 const coverage=(rows,fields)=>rows.reduce((n,p)=>n+fields.filter(k=>Number(p[k])>0).length,0);
-                if(refresh&&ALL_PETS.length&&(hasNativeFrost===catalogNativeFrost?[valueFields,amvggFields]:[valueFields]).some(fields=>coverage(nextPets,fields)<coverage(ALL_PETS,fields)*.8))throw Error("Value coverage dropped; keeping last good catalog");
+                if(refresh&&ALL_PETS.length&&(hasNativeRidePot===catalogNativeRidePot?[valueFields,amvggFields]:[valueFields]).some(fields=>coverage(nextPets,fields)<coverage(ALL_PETS,fields)*.8))throw Error("Value coverage dropped; keeping last good catalog");
                 const sheetStamp=Date.parse(String(data.find(row=>row.catalog_updated_at)?.catalog_updated_at??''));
                 catalogUpdatedAt=Number.isFinite(sheetStamp)&&sheetStamp>0?sheetStamp:0;
-                ALL_PETS=nextPets.map(applyDemandSource);catalogLastCsv=csvText;catalogNativeFrost=hasNativeFrost;
+                ALL_PETS=nextPets.map(applyDemandSource);catalogLastCsv=csvText;catalogNativeRidePot=hasNativeRidePot;
+                const ridePotStamp=Date.parse(data.find(row=>row.amvgg_ride_pot_updated_at)?.amvgg_ride_pot_updated_at??'');
+                catalogRidePotCapturedAt=hasNativeRidePot?(Number.isFinite(ridePotStamp)?ridePotStamp:0):savedRidePot?.date??0;
                 recomputeCombinedFactor();
                 if(!fromCache&&!fromFallback){try{localStorage.setItem('calc_master_csv_cache',csvText)}catch{}}
                 catalogStatus=fromFallback?'fallback':fromCache?'cached':'checked';if(!fromCache&&!fromFallback){catalogCheckedAt=Date.now();void recordCatalogHistory();}startLastUpdatedTicker();
@@ -3202,7 +3224,16 @@ function updateCatalogBadge() {
         function median(a){const x=[...a].sort((a,b)=>a-b),i=Math.floor(x.length/2);return x.length?(x.length%2?x[i]:(x[i-1]+x[i])/2):null}
         function recomputeCombinedFactor(){
             const ratios=[];
-            for(const p of ALL_PETS){const a=Number(p.av),e=Number(p.v);if(a>0&&e>0&&Number.isFinite(a)&&Number.isFinite(e))ratios.push(e/a)}
+            for(const p of ALL_PETS){
+                const variants=[];
+                for(const type of Object.keys(ELVE_EXACT)){
+                    ELVE_EXACT[type].forEach((field,index)=>{
+                        const e=Number(p[field]),a=Number(p[AMVGG_EXACT[type][index]]);
+                        if(e>0&&a>0&&Number.isFinite(e)&&Number.isFinite(a))variants.push(e/a);
+                    });
+                }
+                if(variants.length)ratios.push(median(variants));
+            }
             const center=median(ratios),consistent=ratios.filter(x=>center&&Math.abs(x/center-1)<=.35);
             combinedFactor=consistent.length>=5&&consistent.length>=ratios.length*.5?median(consistent):null;
             syncSourceButtons();
@@ -3215,11 +3246,15 @@ function updateCatalogBadge() {
             return mode==='baseless'?a:e;
         }
         function calculatePetVal(p,mode){return exactPetValue(p,mode)??0;}
-        function displayPetValue(value){
+        function displayPetValue(value,mode=state.mode){
             if(value===null||!Number.isFinite(value))return 'N/A';
-            if(state.mode==='baseless'&&value!==0&&Math.abs(value)<1){
-                const decimals=Math.min(6,Math.max(3,Math.ceil(-Math.log10(Math.abs(value)))+1));
-                return value.toFixed(decimals);
+            if(mode==='baseless'){
+                const amount=Math.abs(value);
+                if(amount>0&&amount<.025){
+                    const digits=Math.min(6,Math.max(2,Math.ceil(-Math.log10(amount))+1));
+                    return String(Number(value.toFixed(digits)));
+                }
+                return String(Math.sign(value)*(Math.round(amount*20)/20));
             }
             return value.toFixed(2);
         }
@@ -3232,7 +3267,17 @@ function updateCatalogBadge() {
             for(const id of ['calcValueSource','listValueSource']){const select=document.getElementById(id);if(select)select.value=state.mode;}
             const vb=document.getElementById('btnValue');if(vb)vb.textContent=state.mode==='combined'?'Combined':'Value';if(vb&&state.mode==='combined'){vb.classList.add('active');vb.setAttribute('aria-pressed','true')}
             const ds=document.getElementById('calcDemandSource');if(ds)ds.value=selectedDemandSource;const dn=document.getElementById('calcDemandNote');if(dn)dn.textContent='Demand: '+demandSourceLabel()+(selectedDemandSource==='both'?' · comparisons use the AMTV score.':' · missing ratings remain unknown.');
-            const note=document.getElementById('calcSourceNote');if(note)note.textContent=state.mode==='combined'?(combinedFactor===null?'Combined · insufficient matching anchors':'Combined · saved sheet estimate'):state.mode==='baseless'?(catalogNativeFrost?'AMVGG Frost · saved spreadsheet data':'AMVGG Frost estimate · older sheet values'):'Elvebredd · saved spreadsheet data';
+            const note=document.getElementById('calcSourceNote');
+            if(!note)return;
+            if(state.mode==='combined'){
+                note.textContent=combinedFactor===null?'Combined · insufficient matching anchors':'Combined · Elvebredd and AMVGG Ride Pot';
+            }else if(state.mode==='baseless'){
+                const date=catalogRidePotCapturedAt?new Date(catalogRidePotCapturedAt).toLocaleDateString():'';
+                const source=catalogNativeRidePot?('saved spreadsheet data'+(date?' · '+date:'')):date?'catalog snapshot from '+date:'values unavailable';
+                note.textContent='AMVGG Ride Pot · '+source;
+            }else{
+                note.textContent='Elvebredd · saved spreadsheet data';
+            }
         }
         function refreshCalcCatalog(){void loadPetData(ALL_PETS.length>0);}
         // Renders the inventory grid and updates all stat displays.
@@ -3280,7 +3325,7 @@ function updateCatalogBadge() {
                              ${count > 1 ? `<div class="card-stack-badge">x${count}</div>` : ''}
                         </div>
                         <div class="card-name">${p.n}${getTrendIcons(p)}</div>
-                        <div class="card-val">${exactPetValue(p,state.mode)===null?"N/A":valTotal.toFixed(2)}</div>
+                        <div class="card-val">${exactPetValue(p,state.mode)===null?"N/A":displayPetValue(valTotal)}</div>
                         <div class="card-demand">Demand: ${petDemandLabel(p).outerHTML}</div>
                         <div class="toggles">
                             <div class="t-btn ${p.type==='neon'?'active':''}" onclick="togStack('inv',${stackUidsString},'n')">N</div>
@@ -3295,7 +3340,7 @@ function updateCatalogBadge() {
                 grid.innerHTML=markup;
                 lastInventoryMarkup=markup;
             }
-            const finalVal = totalV.toFixed(2);
+            const finalVal = displayPetValue(totalV);
             const missingCount=list.filter(p=>exactPetValue(p,state.mode)===null).length;
             document.getElementById('invTotalValue').innerText = finalVal;
             document.getElementById('invTotalValue').title=missingCount?missingCount+' pets have unknown values; total is partial.':'All inventory values available';
@@ -3321,16 +3366,18 @@ function updateCatalogBadge() {
             saveTrade(); renderInventory();
         }
 
-        function findSimilarToTotal() { const totalVal = parseFloat(document.getElementById('invTotalValue').innerText); showSimilarPopup(totalVal); }
+        function findSimilarToTotal() { showSimilarPopup(state.inv.reduce((total,pet)=>total+calculatePetVal(pet,state.mode),0)); }
         function findSimilarToPet(val) { showSimilarPopup(val); }
         function showSimilarPopup(val) {
             const overlay = document.getElementById('similarOverlay');
             const list = document.getElementById('similarList');
             overlay.style.display = 'flex';
-            const matches = ALL_PETS.filter(p => p.v >= val * 0.90 && p.v <= val * 1.15).sort((a, b) => b.d - a.d).slice(0, 30);
-            list.innerHTML = matches.map(p => {
+            const matches = ALL_PETS.map(pet=>({pet,price:exactPetValue(pet,state.mode)}))
+                .filter(({price})=>price!==null&&price>=val*.90&&price<=val*1.15)
+                .sort((a,b)=>b.pet.d-a.pet.d).slice(0,30);
+            list.innerHTML = matches.map(({pet:p,price}) => {
                 const isSelected = state.aiTargetPets.some(x => x.n === p.n);
-                return `<div class="similar-item ${isSelected ? 'selected' : ''}" onclick="toggleAiTarget(this, '${p.n.replace(/'/g, "\\'")}')">${petImgTag(p.n, 'width:40px;height:40px;object-fit:contain')}<div style="flex: 1;"><div style="font-weight: 800; font-size: 0.9em;">${p.n}</div><div style="font-size: 0.7em; color: var(--subtext);">Value: ${p.v.toFixed(2)} | Demand: ${p.d}</div></div><input type="checkbox" ${isSelected ? 'checked' : ''} style="pointer-events: none;"></div>`;
+                return `<div class="similar-item ${isSelected ? 'selected' : ''}" onclick="toggleAiTarget(this, '${p.n.replace(/'/g, "\\'")}')">${petImgTag(p.n, 'width:40px;height:40px;object-fit:contain')}<div style="flex: 1;"><div style="font-weight: 800; font-size: 0.9em;">${p.n}</div><div style="font-size: 0.7em; color: var(--subtext);">Value: ${displayPetValue(price)} | Demand: ${p.d}</div></div><input type="checkbox" ${isSelected ? 'checked' : ''} style="pointer-events: none;"></div>`;
             }).join('');
         }
         function toggleAiTarget(element, name) {
@@ -4514,7 +4561,7 @@ function updateCatalogBadge() {
         let activeTrapRisk=null;
 
         function tradeValueSource(mode){
-            if(mode==='baseless')return catalogNativeFrost?'AMVGG Frost':'AMVGG Frost estimate';
+            if(mode==='baseless')return 'AMVGG Ride Pot';
             return mode==='combined'?'Combined estimate':'Elvebredd';
         }
 
@@ -5665,7 +5712,7 @@ if (advisorShowMega) {
                         const base=ALL_PETS.find(x=>x.n.toLowerCase().trim()===p.name.toLowerCase().trim());
                         if(!base)return null;
                         const pet={...base,type:p.type,f_st:p.fly,r_st:p.ride};
-                        return {value:exactPetValue(pet,source==='amvgg'?'baseless':'value'),unit:source==='amvgg'?'amvgg-frost':'elve-sheet',demand:exactDemand(pet),stale:true};
+                        return {value:exactPetValue(pet,source==='amvgg'?'baseless':'value'),unit:source==='amvgg'?'amvgg-ride-pot':'elve-sheet',demand:exactDemand(pet),stale:true};
                     },
                     open:t=>{
                         const hydrate=p=>safeLegacyPet({n:p.name,type:p.type,f_st:p.fly,r_st:p.ride,uid:Math.random()},false);
@@ -7563,7 +7610,7 @@ function setVListVariant(list, variant) {
                             const safeN = p.n.replace(/'/g,"\'");
                             return `<div class="vlist-pet" style="width:${tileSize}px;height:${tileSize}px" onclick="quickAddFromList('${safeN}','${type}')">
                                 ${petImgTag(p.n, 'width:'+imgSize+'px;height:'+imgSize+'px;object-fit:contain')}
-                                <div class="vlist-pet-tooltip">${typeLabel ? typeLabel+' ' : ''}${variant !== 'none' ? variant.toUpperCase()+' ' : ''}${p.n} · ${val}</div>
+                                <div class="vlist-pet-tooltip">${typeLabel ? typeLabel+' ' : ''}${variant !== 'none' ? variant.toUpperCase()+' ' : ''}${p.n} · ${displayPetValue(val)}</div>
                             </div>`;
                         }).join('')}
                     </div>

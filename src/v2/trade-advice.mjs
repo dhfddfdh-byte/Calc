@@ -75,7 +75,7 @@ export function createHistoryLookup(legacy,providerRows,observations,factor,now=
   if(cache.has(key))return cache.get(key);
   const known=old.get(name)??[],imported=providers.get(name)??[];
   const elve=buildSeries(pet,'value',known,observations,imported,'elve');
-  const amvgg=buildSeries(pet,'frost',[],observations,imported,'amvgg');
+  const amvgg=buildSeries(pet,'ride-pot',[],observations,imported,'amvgg');
   const a=summarizeTimeline(elve.points,now),b=summarizeTimeline(amvgg.points,now);
   const paired=summarizeTimeline(combineValueHistory(elve.points,amvgg.points,factor),now);
   const distinct=[a,b].filter(s=>s.count);
