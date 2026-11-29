@@ -11,17 +11,17 @@ export function historyTime(v){
  if(typeof v==='number'&&v>=30000&&v<=80000)return Math.round((v-25569)*86400000);
  const ms=Date.parse(String(v??'').trim());return Number.isFinite(ms)?ms:null;
 }
-export function makeObservation(pets,checkedAt,factor){
+export function makeObservation(pets,checkedAt,factor,amvggUnit=null){
  if(!Number.isFinite(checkedAt)||checkedAt<=0||!Array.isArray(pets)||!pets.length)throw Error('Invalid catalog observation');
  const items=Object.create(null);
- for(const p of pets){const k=norm(p.n);if(!k||Object.hasOwn(items,k))continue;items[k]=[...fields.map(f=>number(p[f])),...['d','nd','md'].map(f=>demand(p['_sheet_'+f]??p[f])),...['aDemandN','aDemandNe','aDemandM'].map(f=>stars(p[f])),...['elve_d','elve_nd','elve_md'].map(f=>demand(p[f]))]}
- return {checkedAt,factor:number(factor),items};
+ for(const p of pets){const k=norm(p.n);if(!k||Object.hasOwn(items,k))continue;items[k]=[...fields.map(f=>number(p[f])),...['d','nd','md'].map(f=>demand(p['_sheet_'+f]??p[f])),...['aDemandN','aDemandNe','aDemandM'].map(f=>stars(p[f])),...['elve_d','elve_nd','elve_md'].map(f=>demand(p[f])),...Array.from({length:12},(_,i)=>stars(p.amvggStars?.[i]))]}
+ return {checkedAt,factor:number(factor),items,amvggUnit};
 }
 export function appendObservation(previous,next,limit=12){
  const valid=Array.isArray(previous)?previous.filter(p=>p&&Number.isFinite(p.checkedAt)&&p.items&&typeof p.items==='object'):[];
  const last=valid.at(-1);
  if(last&&next.checkedAt<=last.checkedAt)return valid;
- if(last&&JSON.stringify(last.items)===JSON.stringify(next.items)&&last.factor===next.factor)return valid;
+ if(last&&JSON.stringify(last.items)===JSON.stringify(next.items)&&last.factor===next.factor&&last.amvggUnit===next.amvggUnit)return valid;
  return [...valid,next].slice(-limit);
 }
 // Pair the most recent observations at each date using only information
@@ -42,9 +42,9 @@ export function combineValueHistory(elve,amvgg,factor){
  }
  return combined;
 }
-export function buildSeries(pet,mode,legacy=[],observations=[],providerRows=[],demandSource=mode==='baseless'?'amvgg':'amtv',conversionFactor=null){
+export function buildSeries(pet,mode,legacy=[],observations=[],providerRows=[],demandSource=['baseless','frost'].includes(mode)?'amvgg':'amtv',conversionFactor=null){
  const stage=stages.includes(pet.type)?pet.type:'reg',i=(pet.f_st?1:0)+(pet.r_st?2:0),stageIndex=stages.indexOf(stage);
- const source=mode==='baseless'?'amvgg':mode==='combined'?'combined':'elve';
+ const source=['baseless','frost'].includes(mode)?'amvgg':mode==='combined'?'combined':'elve';
  const eKey=keys.elve[stage][i],aKey=keys.amvgg[stage][i],eIndex=fields.indexOf(eKey),aIndex=fields.indexOf(aKey);
  const dKey=['d','nd','md'][stageIndex],name=norm(pet.n),points=new Map();
  if(source==='elve'||demandSource==='amtv')for(const r of legacy){
@@ -56,8 +56,8 @@ export function buildSeries(pet,mode,legacy=[],observations=[],providerRows=[],d
   const row=snap.items&&Object.hasOwn(snap.items,name)?snap.items[name]:null,t=snap.checkedAt;
   if(!Array.isArray(row)||!Number.isFinite(t))continue;
   const e=number(row[eIndex]),a=number(row[aIndex]);
-  const v=source==='elve'?e:source==='amvgg'?a:null;
-  const d=demandSource==='amvgg'?stars(row[27+stageIndex]):demandSource==='elve'?demand(row[30+stageIndex]):demand(row[24+stageIndex]);
+  const v=source==='elve'?e:source==='amvgg'&&(mode!=='frost'||snap.amvggUnit==='amvgg-frost')?a:null;
+  const d=demandSource==='amvgg'?(snap.amvggUnit==='amvgg-frost'?stars(row[33+stageIndex*4+i]):stars(row[27+stageIndex])):demandSource==='elve'?demand(row[30+stageIndex]):demand(row[24+stageIndex]);
   if(v!==null||d!==null)points.set(t,{t,value:v,demand:d,origin:'Sheet observation'});
  }
  const variantCode=['R0','RF','RR','RFR','N0','NF','NR','NFR','M0','MF','MR','MFR'][stageIndex*4+i];
@@ -67,15 +67,16 @@ export function buildSeries(pet,mode,legacy=[],observations=[],providerRows=[],d
   const t=historyTime(r.timestamp||r.date||r.time);
   if(t===null)continue;
   const provider=r.provider_source;
-  const v=provider===source&&r.provider_variant===variantCode&&r.provider_unit===provider+'-sheet'?number(r.provider_value):null;
-  const d=provider===demandSource&&r.provider_variant===demandCode?(demandSource==='amvgg'?stars(r.provider_demand):demand(r.provider_demand)):null;
+  const v=provider===source&&r.provider_variant===variantCode&&r.provider_unit===(mode==='frost'?'amvgg-frost':provider+'-sheet')?number(r.provider_value):null;
+  const selectedDemandCode=provider==='amvgg'&&r.provider_unit==='amvgg-frost'?variantCode:demandCode;
+  const d=provider===demandSource&&r.provider_variant===selectedDemandCode?(demandSource==='amvgg'?stars(r.provider_demand):demand(r.provider_demand)):null;
   if(v===null&&d===null)continue;
   const old=points.get(t);
   points.set(t,{t,value:v??old?.value??null,demand:d??old?.demand??null,origin:String(r.provider_origin||'Provider observation')});
  }
  if(source==='combined'){
   const elve=buildSeries(pet,'value',legacy,observations,providerRows,'elve').points;
-  const amvgg=buildSeries(pet,'baseless',[],observations,providerRows,'amvgg').points;
+  const amvgg=buildSeries(pet,'frost',[],observations,providerRows,'amvgg').points;
   const factor=number(conversionFactor)??number(observations.at(-1)?.factor);
   for(const point of combineValueHistory(elve,amvgg,factor)){
    points.set(point.t,{...point,demand:points.get(point.t)?.demand??null});
@@ -85,8 +86,8 @@ export function buildSeries(pet,mode,legacy=[],observations=[],providerRows=[],d
 }
 export const STORAGE='calc_source_observations_v1';
 export function readObservations(storage=localStorage){try{const x=JSON.parse(storage.getItem(STORAGE)||'[]');return Array.isArray(x)?x:[]}catch{return []}}
-export function recordObservation(pets,checkedAt,factor,storage=localStorage){
- const next=makeObservation(pets,checkedAt,factor),previous=readObservations(storage),updated=appendObservation(previous,next);
+export function recordObservation(pets,checkedAt,factor,storage=localStorage,amvggUnit=null){
+ const next=makeObservation(pets,checkedAt,factor,amvggUnit),previous=readObservations(storage),updated=appendObservation(previous,next);
  for(let count=updated.length;count>=1;count--){try{storage.setItem(STORAGE,JSON.stringify(updated.slice(-count)));return true}catch{}}
  return false;
 }

@@ -23,8 +23,8 @@ test('combined chart uses dated imports and matches exact variants',()=>{
  const pet={n:'Dog',type:'neon',f_st:true,r_st:true};
  const rows=[
   {name:'Dog',timestamp:new Date(now-3*day).toISOString(),provider_source:'elve',provider_unit:'elve-sheet',provider_variant:'NFR',provider_value:12},
-  {name:'Dog',timestamp:new Date(now-2*day).toISOString(),provider_source:'amvgg',provider_unit:'amvgg-sheet',provider_variant:'NFR',provider_value:1.4},
-  {name:'Dog',timestamp:new Date(now-day).toISOString(),provider_source:'amvgg',provider_unit:'amvgg-sheet',provider_variant:'RFR',provider_value:900}
+  {name:'Dog',timestamp:new Date(now-2*day).toISOString(),provider_source:'amvgg',provider_unit:'amvgg-frost',provider_variant:'NFR',provider_value:1.4},
+  {name:'Dog',timestamp:new Date(now-day).toISOString(),provider_source:'amvgg',provider_unit:'amvgg-frost',provider_variant:'RFR',provider_value:900}
  ];
  const series=buildSeries(pet,'combined',[],[],rows,'amvgg',10);
  assert.equal(series.points.length,1);

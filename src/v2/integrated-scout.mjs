@@ -103,7 +103,7 @@ export function mountScout(root,bridge){
  const results=panel(),count=el('h3','Offers'),cards=el('div');results.append(count,cards);
  const more=button('Show more',()=>{limit+=40;render()});results.append(more);
  root.replaceChildren(head,filter,intake,results,poster);
- const name=p=>p.name+' · '+labels[variantKey(p.type,p.fly,p.ride)];
+ const name=p=>p.name+' · '+labels[variantKey(p.type,p.fly,p.ride)]+(bridge.demandLabel?' · '+bridge.demandLabel(p):'');
  function settings(){return trackerSettings({minProfit:Number(profit.value),maxDemandLoss:Number(loss.value),minReceiveDemand:Number(demand.value),inventoryOnly:owned.checked})}
  function lookup(p,s,verified){if(verified&&market){const id=normalizePetName(p.name),v=variantKey(p.type,p.fly,p.ride),value=resolveMetric(market,id,v,s,'value'),d=resolveMetric(market,id,v,'amtv','demand');return {value:value.value,unit:value.unit,demand:d.value,stale:value.stale||d.stale||value.value===null||d.value===null}}return bridge.lookup(p,s)}
  function render(){
