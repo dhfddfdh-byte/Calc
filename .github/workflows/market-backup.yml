@@ -1,0 +1,40 @@
+name: Refresh Calc market backups
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/market-backup.yml'
+      - 'tools/refresh_sheet_backup.py'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: calc-market-backup
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: website
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: market-snapshots
+          path: backups
+      - run: python3 website/tools/refresh_sheet_backup.py backups/data/feeds
+      - working-directory: backups
+        run: |
+          if [ ! -d data/feeds ]; then exit 0; fi
+          git add data/feeds
+          if git diff --cached --quiet; then exit 0; fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Refresh published Sheet backups'
+          git push origin HEAD:market-snapshots
