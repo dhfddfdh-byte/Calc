@@ -2761,8 +2761,7 @@ function validateCatalogCsv(csv){
             }
 
             resultsEl.innerHTML = chunk.map(p => {
-                const imgUrl = `https://amvgg.com/items/${encodeURIComponent(p.n)}.webp`;
-                const imgTag = petImgTag(p.n, 'width:100%;height:100%;object-fit:contain');
+                const imgTag = petImgTag(p.n, 'object-fit:contain', 'search-item-img');
                 const val = calculatePetVal(p, state.mode); 
                 const rarityColor = getRarityColor(p.cat);
                 const demandColor = getDemandColor(p.d);
@@ -2772,7 +2771,7 @@ function validateCatalogCsv(csv){
                      oncontextmenu="handlePetContext(event, ${JSON.stringify(p).replace(/"/g, '&quot;')})"
                      style="border-color: ${rarityColor}">
                     <div class="search-item-name">${p.n}${getTrendIcons(p)}</div>
-                    <img src="${imgUrl}" class="search-item-img" onerror="petImgFallback(this)" data-fallbacks='[]' data-fb-idx="0">
+                    ${imgTag}
                     <div class="search-item-val">${val ? val.toFixed(2) : 0}</div>
                     <div class="search-item-demand" style="color: ${demandColor}">Dem: ${p.d}</div>
                 </div>`;
@@ -3208,7 +3207,7 @@ function updateCatalogBadge() {
                              oncontextmenu="handlePetContext(event, ${JSON.stringify(p).replace(/"/g, '&quot;')})"
                              ondblclick="duplicate('inv', ${p.uid})"
                              title="Right click for Qty | Shift + Right click for Graph | Long-press on mobile">
-                             <img src="https://amvgg.com/items/${encodeURIComponent(p.n)}.webp">
+                             ${petImgTag(p.n, 'width:100%;height:100%;object-fit:contain')}
                         </div>
                         <div class="card-name">${p.n}${getTrendIcons(p)}</div>
                         <div class="card-val">${exactPetValue(p,state.mode)===null?"N/A":valTotal.toFixed(2)}</div>
@@ -3258,7 +3257,7 @@ function updateCatalogBadge() {
             const matches = ALL_PETS.filter(p => p.v >= val * 0.90 && p.v <= val * 1.15).sort((a, b) => b.d - a.d).slice(0, 30);
             list.innerHTML = matches.map(p => {
                 const isSelected = state.aiTargetPets.some(x => x.n === p.n);
-                return `<div class="similar-item ${isSelected ? 'selected' : ''}" onclick="toggleAiTarget(this, '${p.n.replace(/'/g, "\\'")}')"><img src="https://amvgg.com/items/${encodeURIComponent(p.n)}.webp" style="width: 40px; height: 40px; object-fit: contain;"><div style="flex: 1;"><div style="font-weight: 800; font-size: 0.9em;">${p.n}</div><div style="font-size: 0.7em; color: var(--subtext);">Value: ${p.v.toFixed(2)} | Demand: ${p.d}</div></div><input type="checkbox" ${isSelected ? 'checked' : ''} style="pointer-events: none;"></div>`;
+                return `<div class="similar-item ${isSelected ? 'selected' : ''}" onclick="toggleAiTarget(this, '${p.n.replace(/'/g, "\\'")}')">${petImgTag(p.n, 'width:40px;height:40px;object-fit:contain')}<div style="flex: 1;"><div style="font-weight: 800; font-size: 0.9em;">${p.n}</div><div style="font-size: 0.7em; color: var(--subtext);">Value: ${p.v.toFixed(2)} | Demand: ${p.d}</div></div><input type="checkbox" ${isSelected ? 'checked' : ''} style="pointer-events: none;"></div>`;
             }).join('');
         }
         function toggleAiTarget(element, name) {
@@ -4412,9 +4411,10 @@ function updateCatalogBadge() {
                 const imgBox=document.createElement('div');imgBox.className='card-img-container';imgBox.title='Right click for quantity · Shift + right click for history';
                 imgBox.oncontextmenu=e=>handlePetContext(e,p);imgBox.ondblclick=()=>duplicate(s,p.uid);
                 const img=document.createElement('img');img.alt=p.n;img.loading='lazy';img.decoding='async';
-                const urls=getPetImageVariants(p.n).slice(0,8).map(n=>'https://amvgg.com/items/'+encodeURIComponent(n)+'.webp');let next=0;
-                img.onerror=()=>{if(next<urls.length)img.src=urls[next++];else{img.onerror=null;img.removeAttribute('src')}};
-                const override=IMAGE_OVERRIDES[p.n.toLowerCase().trim()];if(override)img.src=override;else if(urls.length)img.src=urls[next++];
+                const [src,...fallbacks]=getPetImageUrls(p.n);
+                img.dataset.fallbacks=JSON.stringify(fallbacks);
+                img.onerror=()=>petImgFallback(img);
+                img.src=src;
                 imgBox.append(img);card.append(imgBox);
                 const name=document.createElement('div');name.className='card-name';name.textContent=p.n;for(const marker of ['📈','📉','🔥','❄️'])if(String(p.vt||'').includes(marker)||String(p.dt||'').includes(marker))name.append(document.createTextNode(' '+marker));card.append(name);
                 const value=document.createElement('div');value.className='card-val';value.textContent=v===null?'N/A':v.toFixed(2);card.append(value);
@@ -7600,48 +7600,42 @@ function setVListVariant(list, variant) {
             return [...variants].filter(Boolean);
         }
 
-        // Build an img element with smart fallback chain
-        // Returns an <img> tag string for use in innerHTML
-        // Returns an <img> HTML string for a pet from the AMVGG CDN.
-        // Tries multiple image name variants (lowercase, title case, with/without
-        // spaces) via petImgFallback(). Shows a placeholder if all fail.
-        function petImgTag(name, style) {
-            const styleAttr = style || 'width:36px;height:36px;object-fit:contain';
-            const key = (name || '').toLowerCase().trim();
+        const AMVGG_IMAGE_NAMES = new Map([
+            ['tortuga de la isla','Tortuga de la Isla'],
+            ['tri-horned treehopper','Tri-horned Treehopper'],
+            ['bird of paradise','Bird of Paradise'],
+            ['ring-tailed lemur','Ring-Tailed Lemur'],
+            ['yellow-lipped sea krait','Yellow-Lipped Sea Krait'],
+            ["s'mores raccoon",'Smores Raccoon']
+        ]);
 
-            // Check hardcoded overrides first — for items AMVGG doesn't host
-            if (IMAGE_OVERRIDES[key]) {
-                return `<img src="${IMAGE_OVERRIDES[key]}" style="${styleAttr}" alt="${escapeCalcHTML(name)}">`;
-            }
-
-            const variants = getPetImageVariants(name);
-            const firstSrc = 'https://amvgg.com/items/' + encodeURIComponent(variants[0]) + '.webp';
-            const fallbacks = JSON.stringify(variants.slice(1).map(v => 'https://amvgg.com/items/' + encodeURIComponent(v) + '.webp'));
-            return `<img src="${firstSrc}" style="${styleAttr}" loading="lazy"
-                data-fallbacks='${escapeCalcHTML(fallbacks)}' data-fb-idx="0"
-                onerror="petImgFallback(this)"
-                alt="${escapeCalcHTML(name)}">`;
+        function getPetImageUrls(name) {
+            const key=name.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ');
+            const official=AMVGG_IMAGE_NAMES.get(key)??name;
+            const alternatives=getPetImageVariants(name).slice(0,7);
+            const urls=[official,...alternatives].map(entry=>'https://amvgg.com/items/'+encodeURIComponent(entry)+'.webp');
+            const override=IMAGE_OVERRIDES[key];
+            return [...new Set([...(override?[override]:[]),...urls])];
         }
 
-        // Called when a pet image 404s. Tries the next URL variant from
-        // getPetImageVariants(). Falls back to a grey placeholder square.
+        function petImgTag(name,style='width:36px;height:36px;object-fit:contain',className='') {
+            const [src,...fallbacks]=getPetImageUrls(name);
+            return `<img src="${escapeCalcHTML(src)}" class="${escapeCalcHTML(className)}" style="${escapeCalcHTML(style)}"
+                loading="lazy" decoding="async" data-fallbacks='${escapeCalcHTML(JSON.stringify(fallbacks))}'
+                onerror="petImgFallback(this)" alt="${escapeCalcHTML(name)}">`;
+        }
+
         function petImgFallback(img) {
-            try {
-                const fallbacks = JSON.parse(img.dataset.fallbacks || '[]');
-                let idx = parseInt(img.dataset.fbIdx || '0');
-                idx++;
-                if (idx < fallbacks.length) {
-                    img.dataset.fbIdx = idx;
-                    img.src = fallbacks[idx];
-                } else {
-                    // All variants exhausted — use placeholder
-                    img.onerror = null;
-                    img.src = 'https://amvgg.com/items/theme-color.webp';
-                }
-            } catch(e) {
-                img.onerror = null;
-                img.src = 'https://amvgg.com/items/theme-color.webp';
+            const fallbacks=JSON.parse(img.dataset.fallbacks||'[]');
+            const next=Number(img.dataset.fbIdx)||0;
+            if(next<fallbacks.length){
+                img.dataset.fbIdx=next+1;
+                img.src=fallbacks[next];
+                return;
             }
+            img.onerror=null;
+            img.removeAttribute('src');
+            img.style.visibility='hidden';
         }
 
         loadPetData();
