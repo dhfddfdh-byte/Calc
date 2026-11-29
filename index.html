@@ -1856,7 +1856,7 @@ function renderPetMarketData(petData){
     for(const [label,url] of [['Elvebredd calculator','https://elvebredd.com/adopt-me-calculator'],['Elvebredd value history','https://elvebredd.com/value-updates'],['AMVGG values','https://amvgg.com/values/pets']]){const link=make('a',label);link.href=url;link.target='_blank';link.rel='noopener noreferrer';link.style.cssText='color:var(--accent);font-size:.8em;text-decoration:underline';official.append(link)}root.append(official);
     root.append(make('p','Demand source: '+demandSourceLabel()));
     const table=document.createElement('table');table.style.cssText='width:100%;border-collapse:collapse;margin:12px 0;font-size:.82em;text-align:left';
-    const addRow=(cells,header=false,selected=false)=>{const tr=document.createElement('tr');if(selected)tr.style.background='var(--card-bg)';for(const t of cells){const c=make(header?'th':'td',t);c.style.cssText='padding:8px 5px;border-bottom:1px solid var(--border)';tr.append(c)}table.append(tr)};
+    const addRow=(cells,header=false,selected=false)=>{const tr=document.createElement('tr');if(selected)tr.style.background='var(--card-bg)';for(const t of cells){const c=document.createElement(header?'th':'td');c.append(t);c.style.cssText='padding:8px 5px;border-bottom:1px solid var(--border)';tr.append(c)}table.append(tr)};
     addRow(['Variant','Elve (saved)','AMVGG Frost','Combined','Demand'],true);
     for(const [type,label] of [['reg','Normal'],['neon','Neon'],['mega','Mega']])for(const [f,r,suffix] of [[false,false,''],[true,false,' F'],[false,true,' R'],[true,true,' FR']]){
         const pet={...base,type,f_st:f,r_st:r};
@@ -2425,9 +2425,21 @@ function validateCatalogCsv(csv){
             const stage=p.type==='neon'?1:p.type==='mega'?2:0;
             const number=demandScore(p[['_sheet_d','_sheet_nd','_sheet_md'][stage]]);
             const stars=amvggPetStars(p);
-            const rating=Number.isInteger(stars)&&stars>=1&&stars<=3?'★'.repeat(stars)+'☆'.repeat(3-stars):'— stars';
-            const score=number>0?number.toFixed(1)+'/10':'—/10';
-            return selectedDemandSource==='amvgg'?rating:selectedDemandSource==='both'?rating+' · '+score:score;
+            const validStars=Number.isInteger(stars)&&stars>=1&&stars<=3;
+            const label=document.createElement('span');
+            const metric=(text,value)=>{
+                const span=document.createElement('span');
+                span.textContent=text;
+                span.style.color=value>0?getDemandColor(value):'var(--subtext)';
+                return span;
+            };
+            if(selectedDemandSource!=='amtv'){
+                const rating=validStars?'★'.repeat(stars)+'☆'.repeat(3-stars):'— stars';
+                label.append(metric(rating,validStars?demandScore(stars,3):0));
+            }
+            if(selectedDemandSource==='both')label.append(' · ');
+            if(selectedDemandSource!=='amvgg')label.append(metric(number>0?number.toFixed(1)+'/10':'—/10',number));
+            return label;
         }
         function demandHistorySource(){return selectedDemandSource==='amvgg'?'amvgg':'amtv'}
         function setDemandSource(source){if(!['amtv','amvgg','both'].includes(source))return;selectedDemandSource=source;ALL_PETS.forEach(applyDemandSource);const by=new Map(ALL_PETS.map(p=>[p.n,p]));for(const k of ['A','B','inv'])state[k]=state[k].map(p=>{const b=by.get(p.n);return b?{...p,...b,type:p.type,f_st:p.f_st,r_st:p.r_st,uid:p.uid}:applyDemandSource(p)});syncSourceButtons();buildDynamicHTT();render();saveTrade();if(currentTab==='trades')renderTradeBoard();if(currentTab==='lists')switchListsTab(_listsSubTab);if(document.getElementById('invOverlay')?.style.display==='flex')renderInventory()}
@@ -2793,7 +2805,6 @@ function validateCatalogCsv(csv){
                 const imgTag = petImgTag(p.n, 'object-fit:contain', 'search-item-img');
                 const val = calculatePetVal(p, state.mode); 
                 const rarityColor = getRarityColor(p.cat);
-                const demandColor = getDemandColor(p.d);
                 return `
                 <div class="search-item-card" 
                      onclick="handleSearchClick(event, this, '${p.n.replace(/'/g, "\\'")}')" 
@@ -2802,7 +2813,7 @@ function validateCatalogCsv(csv){
                     <div class="search-item-name">${p.n}${getTrendIcons(p)}</div>
                     ${imgTag}
                     <div class="search-item-val">${val?displayPetValue(val):'N/A'}</div>
-                    <div class="search-item-demand" style="color: ${demandColor}">Demand: ${petDemandLabel(p)}</div>
+                    <div class="search-item-demand">Demand: ${petDemandLabel(p).outerHTML}</div>
                 </div>`;
             }).join('');
         }
@@ -3232,11 +3243,9 @@ function updateCatalogBadge() {
             });
             Object.entries(groups).forEach(([key, stack]) => {
                 const p = stack[0], count = stack.length;
-                const currentDemand = p.type === 'neon' ? (p.nd || p.d) : (p.type === 'mega' ? (p.md || p.d) : p.d);
                 const valTotal = calculatePetVal(p, state.mode) * count;
                 const stackUidsString = JSON.stringify(stack.map(item => item.uid));
                 const rarityColor = getRarityColor(p.cat);
-                const demandColor = getDemandColor(currentDemand);
                 cardMarkup.push(`
                     <div class="card ${lockedPets.has(p.n) ? 'pet-locked' : ''}" style="border-color: ${lockedPets.has(p.n) ? '#f59e0b' : rarityColor}" data-petname="${p.n}" data-side="inv" data-uid="${p.uid}">
                         ${count > 1 ? `<div class="card-stack-badge">x${count}</div>` : ''}
@@ -3251,7 +3260,7 @@ function updateCatalogBadge() {
                         </div>
                         <div class="card-name">${p.n}${getTrendIcons(p)}</div>
                         <div class="card-val">${exactPetValue(p,state.mode)===null?"N/A":valTotal.toFixed(2)}</div>
-                        <div class="card-demand" style="color: ${demandColor}">Demand: ${petDemandLabel(p)}</div>
+                        <div class="card-demand">Demand: ${petDemandLabel(p).outerHTML}</div>
                         <div class="toggles">
                             <div class="t-btn ${p.type==='neon'?'active':''}" onclick="togStack('inv',${stackUidsString},'n')">N</div>
                             <div class="t-btn ${p.type==='mega'?'active':''}" onclick="togStack('inv',${stackUidsString},'m')">M</div>
@@ -4466,7 +4475,7 @@ function updateCatalogBadge() {
                 imgBox.append(img);card.append(imgBox);
                 const name=document.createElement('div');name.className='card-name';name.textContent=p.n;for(const marker of ['📈','📉','🔥','❄️'])if(String(p.vt||'').includes(marker)||String(p.dt||'').includes(marker))name.append(document.createTextNode(' '+marker));card.append(name);
                 const value=document.createElement('div');value.className='card-val';value.textContent=displayPetValue(v);card.append(value);
-                const dem=document.createElement('div');dem.className='card-demand';dem.textContent='Demand: '+petDemandLabel(p);if(d!==null)dem.style.color=getDemandColor(d);card.append(dem);
+                const dem=document.createElement('div');dem.className='card-demand';dem.append('Demand: ',petDemandLabel(p));card.append(dem);
                 const toggles=document.createElement('div');toggles.className='toggles';
                 for(const [letter,flag,on,label] of [['N','n',p.type==='neon','Neon'],['M','m',p.type==='mega','Mega'],['F','f',p.f_st,'Fly'],['R','r',p.r_st,'Ride']]){const b=button(letter,'t-btn'+(on?' active':''),()=>tog(s,p.uid,flag),label);b.setAttribute('aria-pressed',String(!!on));toggles.append(b)}
                 card.append(toggles);frag.append(card);
@@ -8351,7 +8360,7 @@ function renderTBPetChips(pets, side, editable) {
         chip += '<div style="font-size:0.78em;font-weight:800;color:white">' + label + '</div>';
         chip += '<div style="font-size:0.68em;color:#94a3b8">' + (val > 0 ? val.toFixed(2) : '?') + '</div>';
         const market=ALL_PETS.find(pet=>pet.n===p.n);
-        chip += '<div style="font-size:0.68em;color:#94a3b8">Demand: ' + petDemandLabel({...market,type:p.type,f_st:p.f_st??p.fly,r_st:p.r_st??p.ride}) + '</div>';
+        chip += '<div style="font-size:0.68em;color:#94a3b8">Demand: ' + petDemandLabel({...market,type:p.type,f_st:p.f_st??p.fly,r_st:p.r_st??p.ride}).outerHTML + '</div>';
         if (editable) {
             const nBg = p.type === 'neon' ? '#3b82f6' : '#0f172a';
             const mBg = p.type === 'mega' ? '#a855f7' : '#0f172a';

@@ -103,7 +103,15 @@ export function mountScout(root,bridge){
  const results=panel(),count=el('h3','Offers'),cards=el('div');results.append(count,cards);
  const more=button('Show more',()=>{limit+=40;render()});results.append(more);
  root.replaceChildren(head,filter,intake,results,poster);
- const name=p=>p.name+' · '+labels[variantKey(p.type,p.fly,p.ride)]+(bridge.demandLabel?' · '+bridge.demandLabel(p):'');
+ function describePets(prefix,pets){
+  const line=el('p',prefix);
+  for(const [i,p] of pets.entries()){
+   if(i)line.append(' + ');
+   line.append(p.name+' · '+labels[variantKey(p.type,p.fly,p.ride)]);
+   if(bridge.demandLabel)line.append(' · ',bridge.demandLabel(p));
+  }
+  return line;
+ }
  function settings(){return trackerSettings({minProfit:Number(profit.value),maxDemandLoss:Number(loss.value),minReceiveDemand:Number(demand.value),inventoryOnly:owned.checked})}
  function lookup(p,s,verified){if(verified&&market){const id=normalizePetName(p.name),v=variantKey(p.type,p.fly,p.ride),value=resolveMetric(market,id,v,s,'value'),d=resolveMetric(market,id,v,'amtv','demand');return {value:value.value,unit:value.unit,demand:d.value,stale:value.stale||d.stale||value.value===null||d.value===null}}return bridge.lookup(p,s)}
  function render(){
@@ -123,7 +131,7 @@ export function mountScout(root,bridge){
    for(const r of ranked.slice(0,limit)){
     const card=el('article',undefined,'scout-v2-offer'),heading=row();heading.append(el('strong',r.t.source==='elve'?'Elvebredd':'AMVGG'),el('span',r.t.verified?'Verified active':'Unverified import','scout-v2-muted'));card.append(heading);
     if(r.t.username)card.append(el('p',r.t.username));
-    card.append(el('p','You give: '+r.t.requesting.map(name).join(' + ')),el('p','You receive: '+r.t.offering.map(name).join(' + ')),el('strong',r.gain===null?'Value unavailable':(r.gain>=0?'+':'')+r.gain.toFixed(1)+'% estimated profit'),el('p',r.loss===null?'Demand unavailable':'Demand change: '+(-r.loss).toFixed(2)),el('p',r.match.affordable?'Inventory match':r.match.missing.length+' missing or unavailable pet(s)'),el('p',r.verifiedWin?'Verified match':r.meets?'Meets thresholds · verify current offer':'Does not meet all thresholds','scout-v2-muted'));
+    card.append(describePets('You give: ',r.t.requesting),describePets('You receive: ',r.t.offering),el('strong',r.gain===null?'Value unavailable':(r.gain>=0?'+':'')+r.gain.toFixed(1)+'% estimated profit'),el('p',r.loss===null?'Demand unavailable':'Demand change: '+(-r.loss).toFixed(2)),el('p',r.match.affordable?'Inventory match':r.match.missing.length+' missing or unavailable pet(s)'),el('p',r.verifiedWin?'Verified match':r.meets?'Meets thresholds · verify current offer':'Does not meet all thresholds','scout-v2-muted'));
     const buttons=row(),a=el('a','Review on website','nav-btn');a.href=reviewListing(r.t);a.target='_blank';a.rel='noopener noreferrer';buttons.append(a,button('Open in calculator',()=>bridge.open(r.t)));card.append(buttons);cards.append(card);
    }
    if(!ranked.length)cards.append(el('p','No matching offers. Add an offer or adjust your filters.','scout-v2-muted'));
