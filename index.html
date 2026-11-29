@@ -4487,49 +4487,104 @@ function updateCatalogBadge() {
             document.getElementById('dem'+s).innerText=knownD===list.length&&knownD?(totalD/knownD).toFixed(1):'—';
         }
 
-        // Computes the trade verdict shown in the bottom verdict bar.
-        // Compares total value of side A vs side B and assigns a label:
-        //   OVERPAYING / SLIGHTLY OVERPAYING / FAIR / WIN / BIG WIN
-        // Also checks for HTT pets, manipulation flags, and demand mismatch.
-        function calculate() {
-            const total=side=>side.reduce((sum,p)=>sum+(exactPetValue(p,state.mode)??0),0);
-            const vA=total(state.A),vB=total(state.B);
-            const demA = parseFloat(document.getElementById('demA').innerText);
-            const demB = parseFloat(document.getElementById('demB').innerText);
-            const verdict = document.getElementById('verdict'), vDiff = document.getElementById('vDiff'), vSub = document.getElementById('vSub');
-            const gaugeNeedle = document.getElementById('gaugeNeedle');
-            const gaugeBar = document.getElementById('gaugeBar');
-            let isTrap = false;
-            if ([...state.A,...state.B].some(p=>exactPetValue(p,state.mode)===null)) {
-                verdict.innerText="UNKNOWN";verdict.className="v-text";vDiff.innerText="Incomplete values";vSub.innerText="At least one exact pet variant has no value in the selected source. No win/loss verdict can be verified.";gaugeNeedle.style.left="50%";gaugeBar.classList.remove('trap-active');
-                const extras=document.getElementById('verdictExtras');if(extras)extras.replaceChildren();return;
-            }
-            if(!state.A.length||!state.B.length){
-                verdict.innerText="—";verdict.className="v-text";vDiff.innerText="Add both sides";vSub.innerText="Add the pets you give and receive to compare this trade.";gaugeNeedle.style.left="50%";gaugeBar.classList.remove('trap-active');document.getElementById('verdictExtras')?.replaceChildren();return;
-            }
-            const diff = vB - vA, pDiff = vA > 0 ? (diff / vA) : (vB > 0 ? 1.0 : 0);
-            const demandKnown=Number.isFinite(demA)&&Number.isFinite(demB);
-            const demGap = demandKnown ? demA - demB : 0;
-            let needlePos = 50 + (pDiff / 0.15 * 50);
-            if (needlePos < 0) needlePos = 0; if (needlePos > 100) needlePos = 100;
-            gaugeNeedle.style.left = `${needlePos}%`;
-            if (vA>0 && Math.abs(pDiff) <= 0.03) { verdict.innerText = "FAIR"; verdict.className = "v-text fair-c"; vSub.innerText = "Values are within 3% of each other. Check demand and trading risk too."; }
-            else if (diff > 0) {
-                if (demGap >= 3 && pDiff < 0.4) { verdict.innerText = "TRAP"; verdict.className = "v-text trap-c"; vSub.innerText = `DANGER: You are gaining ${displayPetValue(diff)} value, but losing ${demGap.toFixed(1)} demand points. These pets will be extremely hard to trade away later. Avoid unless you love them.`; isTrap = true; }
-                else {
-                    const hasSpecial = state.B.some(p => { const c = (p.cat || "").toLowerCase(); return c.includes('legendary') || c.includes('preppy') || c.includes('exotic'); });
-                    if (demB > 0 && demB <= 3 && !hasSpecial && pDiff < 1.5) { verdict.innerText = "TRAP"; verdict.className = "v-text trap-c"; vSub.innerText = "VALUE BAIT: They are offering low-demand 'trash' pets. You need a much higher overpay (1.5x+) to make this even remotely fair."; isTrap = true; } 
-                    else { verdict.innerText = pDiff >= 0.15 ? "BIG WIN" : "WIN"; verdict.className = "v-text win-c"; let demTxt = demB > demA ? "and you are gaining trading speed (Demand Up)!" : "but be aware you are losing a bit of trading speed."; vSub.innerText = `You are gaining ${(pDiff * 100).toFixed(1)}% in raw value ${demTxt}`; playSfx('win'); }
-                }
-            } else {
-                verdict.innerText = pDiff <= -0.15 ? "BIG LOSE" : "LOSE"; verdict.className = "v-text lose-c";
-                if (demB >= demA + 2) { vSub.innerText = `STRATEGIC OVERPAY: You lose value, but gain massive trading velocity (+${(demB - demA).toFixed(1)} Dem). This is a good move to clear stagnant pets.`; }
-                else { vSub.innerText = `You are losing ${(Math.abs(pDiff) * 100).toFixed(1)}% of your value with no significant demand gain. This is a bad deal.`; }
-            }
-            vDiff.innerText = `Difference: ${diff > 0 ? "+" : ""}${displayPetValue(diff)} (${(pDiff * 100).toFixed(1)}%)`;
-            if (isTrap) gaugeBar.classList.add('trap-active'); else gaugeBar.classList.remove('trap-active');
+        let activeTrapRisk=null;
 
-            if(!demandKnown){const warning=document.createElement('p');warning.textContent='Demand is incomplete. Treat this as a value-only result.';vSub.append(warning);}
+        function tradeValueSource(mode){
+            if(mode==='baseless')return catalogNativeFrost?'AMVGG Frost':'AMVGG Frost estimate';
+            return mode==='combined'?'Combined estimate':'Elvebredd';
+        }
+
+        function tradeValueTotals(mode){
+            return [state.A,state.B].map(side=>{
+                const values=side.map(p=>exactPetValue(p,mode));
+                return values.includes(null)?null:values.reduce((sum,value)=>sum+value,0);
+            });
+        }
+
+        function tradeTrap(mode,gain,demA,demB,hasSpecial){
+            if(gain<=0.03)return null;
+            const source=tradeValueSource(mode);
+            const gainPct=(gain*100).toFixed(1);
+            if(demA!==null&&demB!==null&&demA-demB>=3&&gain<0.4){
+                return `${source} shows +${gainPct}% value. Average demand drops by ${(demA-demB).toFixed(1)} points, and the gain is under 40%.`;
+            }
+            if(demB!==null&&demB<=3&&!hasSpecial&&gain<1.5){
+                return `${source} shows +${gainPct}% value, under the 150% cutoff for this low-demand offer. The pets you get average ${demB.toFixed(1)}/10 demand.`;
+            }
+            return null;
+        }
+
+        function calculate(){
+            activeTrapRisk=null;
+            const [vA,vB]=tradeValueTotals(state.mode);
+            const averageDemand=side=>{
+                const values=side.map(exactDemand);
+                return !values.length||values.includes(null)?null:values.reduce((sum,value)=>sum+value,0)/values.length;
+            };
+            const demA=averageDemand(state.A),demB=averageDemand(state.B);
+            const verdict=document.getElementById('verdict'),vDiff=document.getElementById('vDiff'),vSub=document.getElementById('vSub');
+            const gaugeNeedle=document.getElementById('gaugeNeedle'),gaugeBar=document.getElementById('gaugeBar');
+            if(!state.A.length||!state.B.length||vA===null||vB===null){
+                const incomplete=vA===null||vB===null;
+                verdict.innerText=incomplete?'UNKNOWN':'—';
+                verdict.className='v-text';
+                vDiff.innerText=incomplete?'Incomplete values':'Add both sides';
+                vSub.innerText=incomplete?'At least one exact pet variant has no value in the selected source.':'Add the pets you give and receive to compare this trade.';
+                gaugeNeedle.style.left='50%';
+                gaugeBar.classList.remove('trap-active');
+                document.getElementById('verdictExtras')?.replaceChildren();
+                return;
+            }
+
+            const diff=vB-vA,pDiff=diff/vA;
+            const demandKnown=demA!==null&&demB!==null;
+            const selectedSource=tradeValueSource(state.mode);
+            const hasSpecial=state.B.some(p=>/legendary|preppy|exotic/i.test(p.cat||''));
+            const selectedRisk=tradeTrap(state.mode,pDiff,demA,demB,hasSpecial);
+            activeTrapRisk=selectedRisk;
+            if(!activeTrapRisk){
+                for(const mode of ['baseless','value']){
+                    if(mode===state.mode)continue;
+                    const [give,receive]=tradeValueTotals(mode);
+                    if(give===null||receive===null)continue;
+                    activeTrapRisk=tradeTrap(mode,(receive-give)/give,demA,demB,hasSpecial);
+                    if(activeTrapRisk)break;
+                }
+            }
+
+            gaugeNeedle.style.left=`${Math.max(0,Math.min(100,50+pDiff/0.15*50))}%`;
+            gaugeBar.classList.toggle('trap-active',!!activeTrapRisk);
+            const gainPct=(pDiff*100).toFixed(1);
+            const signedGain=(pDiff>0?'+':'')+gainPct+'%';
+            if(activeTrapRisk){
+                verdict.innerText=selectedRisk?'TRAP':'TRAP RISK';
+                verdict.className='v-text trap-c';
+                vSub.innerText=selectedRisk?selectedRisk:`${selectedSource} shows ${signedGain} value. ${activeTrapRisk}`;
+            }else if(Math.abs(pDiff)<=0.03){
+                verdict.innerText='FAIR';
+                verdict.className='v-text fair-c';
+                vSub.innerText='Values are within 3% of each other. Check demand and trading risk too.';
+            }else if(diff>0){
+                verdict.innerText=pDiff>=0.15?'BIG WIN':'WIN';
+                verdict.className='v-text win-c';
+                const demandNote=demandKnown&&demA!==demB?(demA>demB?'Average demand goes down.':'Average demand goes up.'):'';
+                vSub.innerText=`${selectedSource} shows ${signedGain} value. ${demandNote}`.trim();
+                playSfx('win');
+            }else{
+                verdict.innerText=pDiff<=-0.15?'BIG LOSE':'LOSE';
+                verdict.className='v-text lose-c';
+                if(demandKnown&&demB>=demA+2){
+                    vSub.innerText=`STRATEGIC OVERPAY: You lose value but gain ${(demB-demA).toFixed(1)} demand points.`;
+                }else{
+                    vSub.innerText=`${selectedSource} shows ${signedGain} value without a significant demand gain.`;
+                }
+            }
+            vDiff.innerText=`Difference: ${diff>0?'+':''}${displayPetValue(diff)} (${gainPct}%)`;
+            if(!demandKnown){
+                const warning=document.createElement('p');
+                warning.textContent='Some demand ratings are missing.';
+                vSub.append(warning);
+            }
             updateVerdictExtras();
         }
 
@@ -4581,9 +4636,10 @@ function updateCatalogBadge() {
             const result=advisor.evaluateTradeAdvice(state.A,state.B,{
                 value:exactPetValue,demand:exactDemand,history,factor:combinedFactor,sheetUpdatedAt:catalogUpdatedAt,now
             });
-            label.textContent=result.label;
-            label.dataset.tone=result.tone;
-            reason.textContent=result.reason;
+            const hold=result.tone==='go'&&activeTrapRisk;
+            label.textContent=hold?'Wait':result.label;
+            label.dataset.tone=hold?'wait':result.tone;
+            reason.textContent=hold?activeTrapRisk:result.reason;
             open.hidden=false;
             const details=document.getElementById('tradeAdviceDetails');
             const node=(tag,text)=>{
@@ -4591,7 +4647,7 @@ function updateCatalogBadge() {
             };
             const pct=value=>value===null?'unavailable':(value>=0?'+':'')+(value*100).toFixed(1)+'%';
             details.replaceChildren(
-                node('p',result.label+' · '+result.reason),
+                node('p',label.textContent+' · '+reason.textContent),
                 node('p','Elvebredd '+pct(result.elveGain)+' · AMVGG '+pct(result.amvggGain)+' · Combined '+pct(result.comparable?result.gain:null)),
                 node('p',result.demandChange===null?'Demand comparison unavailable':('Demand change '+(result.demandChange>=0?'+':'')+result.demandChange.toFixed(1)+' points out of 10'))
             );
