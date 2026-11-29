@@ -1308,7 +1308,7 @@
                         </select>
                         <button type="button" class="nav-btn" onclick="refreshCalcCatalog()">Refresh data</button>
                     </div>
-                    <div style="display:flex;align-items:center;gap:8px;margin:10px 0;flex-wrap:wrap"><label for="calcDemandSource">Demand source</label><select id="calcDemandSource" onchange="setDemandSource(this.value)" style="background:var(--card);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px"><option value="amtv">AMTV score</option><option value="amvgg">AMVGG stars</option><option value="both">Both</option></select></div>
+                    <div style="display:flex;align-items:center;gap:8px;margin:10px 0;flex-wrap:wrap"><label for="calcDemandSource">Demand source</label><select id="calcDemandSource" onchange="setDemandSource(this.value)" style="background:var(--card);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px"><option value="auto">Automatic</option><option value="amtv">AMTV score</option><option value="amvgg">AMVGG stars</option><option value="both">Both</option></select></div>
                     <p id="calcDemandNote" style="font-size:.8em;color:var(--subtext)"></p>
                     <p id="calcSourceNote" style="font-size:.8em;color:var(--subtext);margin:5px 0"></p>
                     <p id="calcDataDetails" style="font-size:.8em;color:var(--subtext);line-height:1.6;white-space:pre-line">Checking spreadsheet…</p>
@@ -1821,6 +1821,9 @@ async function loadHistory(signal) {
             retained=true;
         }
         PROVIDER_HISTORY=[...groups.values()].flat();
+        if(ALL_PETS.length&&updateAutomaticDemand(lastCatalogRows)&&selectedDemandSource==='auto'){
+            refreshDemandDisplays();
+        }
         historyOrigin=retained?'mixed':origin;
         historyFetchedAt=Date.now();
         window._dataLastUpdated=latest;
@@ -1936,7 +1939,8 @@ async function openGraph(petData) {
         await Promise.all([fetchHistory(),catalogHistoryWrite]);
         if(token!==graphOpenToken||document.getElementById('graphOverlay').style.display==='none')return;
         renderPetMarketData(petData);
-        const {variant,points,demandMax}=mod.buildSeries(petData,mode==='baseless'?'ride-pot':mode,HISTORY_DATA,mod.readObservations(),PROVIDER_HISTORY,demandHistorySource(),combinedFactor);
+        const chartDemandSource=scoreDemand(petData).source;
+        const {variant,points,demandMax}=mod.buildSeries(petData,mode==='baseless'?'ride-pot':mode,HISTORY_DATA,mod.readObservations(),PROVIDER_HISTORY,chartDemandSource,combinedFactor);
         title.textContent=String(petData.n).toUpperCase()+' · '+variant+' · '+sourceLabel;
         const values=points.filter(p=>p.value!==null);
         const demands=points.filter(p=>p.demand!==null);
@@ -1960,7 +1964,7 @@ async function openGraph(petData) {
         empty.style.display='none';canvas.style.display='';
         const dataset=[];
         if(values.length)dataset.push({label:sourceLabel+' value (saved records)',data:points.map(p=>p.value),yAxisID:'value',borderColor:'#38bdf8',backgroundColor:'rgba(56,189,248,.1)',borderWidth:3,pointRadius:values.length===1?5:2,fill:false,tension:.15,spanGaps:false});
-        if(demands.length)dataset.push({label:selectedDemandSource==='amvgg'?'AMVGG stars':'AMTV / spreadsheet demand (0–10)',data:points.map(p=>p.demand),yAxisID:'demand',borderColor:'#fbbf24',borderWidth:2,pointRadius:demands.length===1?5:2,fill:false,tension:.15,spanGaps:false});
+        if(demands.length)dataset.push({label:chartDemandSource==='amvgg'?'AMVGG stars':'AMTV / spreadsheet demand (0–10)',data:points.map(p=>p.demand),yAxisID:'demand',borderColor:'#fbbf24',borderWidth:2,pointRadius:demands.length===1?5:2,fill:false,tension:.15,spanGaps:false});
         petChart=new Chart(canvas.getContext('2d'),{type:'line',data:{labels:points.map(p=>new Date(p.t).toLocaleString()),datasets:dataset},options:{responsive:true,maintainAspectRatio:false,interaction:{mode:'index',intersect:false},scales:{value:{type:'linear',display:values.length>0,position:'left',grid:{color:'#334155'},ticks:{color:'#94a3b8'},beginAtZero:false},demand:{type:'linear',display:demands.length>0,position:'right',min:0,max:demandMax,grid:{drawOnChartArea:false},ticks:{color:'#fbbf24'}},x:{grid:{display:false},ticks:{color:'#94a3b8',maxTicksLimit:8}}},plugins:{legend:{labels:{color:'white'}},tooltip:{callbacks:{afterTitle:items=>points[items[0]?.dataIndex]?.origin||''}}}}});
     }catch(e){if(token===graphOpenToken){empty.style.display='block';empty.textContent='Unable to load history: '+e.message;console.error(e)}}
 }
@@ -2110,7 +2114,7 @@ async function openGraph(petData) {
             document.getElementById('infoOverlay').style.display = 'flex';
             const marketGuide=document.createElement('p');
             marketGuide.className='info-val';
-            marketGuide.textContent='Value uses Elvebredd. Ride Pot uses AMVGG’s Ride Pot values. Older Frost prices stay in their original units. Combined compares both on a common scale. Pick AMTV, AMVGG stars, or both in Settings. Open Why? under the trade recommendation for variant-specific history and risk. Inventory Trend Health also uses recorded price rises, declines, and spikes.';
+            marketGuide.textContent='Value uses Elvebredd. Ride Pot uses AMVGG’s Ride Pot values. Older Frost prices stay in their original units. Combined compares both on a common scale. Automatic demand uses AMVGG stars when AMTV rankings lack a recent recorded update. Settings also lets you choose AMTV, AMVGG, or both. Open Why? under the trade recommendation for variant-specific history and risk. Inventory Trend Health also uses recorded price rises, declines, and spikes.';
             body.prepend(marketGuide);
 
         }
@@ -2386,6 +2390,7 @@ function validateCatalogCsv(csv){
             const simplifiedState = {
                 mode: state.mode,
                 demandSource: selectedDemandSource,
+                demandSourceVersion: 2,
                 A: state.A.map(p => ({ n: p.n, type: p.type, f_st: p.f_st, r_st: p.r_st, uid: p.uid })),
                 B: state.B.map(p => ({ n: p.n, type: p.type, f_st: p.f_st, r_st: p.r_st, uid: p.uid })),
                 inv: state.inv.map(p => ({ n: p.n, type: p.type, f_st: p.f_st, r_st: p.r_st, uid: p.uid })),
@@ -2554,11 +2559,78 @@ function validateCatalogCsv(csv){
             }).catch(e=>console.warn('History snapshot not saved',e));
             return catalogHistoryWrite;
         }
-        let selectedDemandSource=(()=>{try{const x=JSON.parse(localStorage.getItem('tradeData')||'{}').demandSource;return ['amtv','amvgg','both'].includes(x)?x:'amtv'}catch{return 'amtv'}})();
+        const demandSources=['auto','amtv','amvgg','both'];
+        let selectedDemandSource=(()=>{
+            try{
+                const saved=JSON.parse(localStorage.getItem('tradeData')||'{}');
+                if(saved.demandSource==='amtv'&&saved.demandSourceVersion!==2)return 'auto';
+                return demandSources.includes(saved.demandSource)?saved.demandSource:'auto';
+            }catch{return 'auto'}
+        })();
+        let autoDemandSource='amvgg', amtvConfirmedAt=0;
+        const AMTV_FRESH_FOR=48*60*60*1000;
+
         function demandScore(v,max=10){if(v===null||v===undefined||v==='')return 0;const n=Number(v);return Number.isFinite(n)&&n>0&&n<=max?n*10/max:0}
-        function applyDemandSource(p){for(const [k,a] of [['d','aDemandN'],['nd','aDemandNe'],['md','aDemandM']]){if(!Object.hasOwn(p,'_sheet_'+k))p['_sheet_'+k]=p[k];p[k]=selectedDemandSource==='amvgg'?demandScore(p[a],3):demandScore(p['_sheet_'+k])}return p}
+        function chooseAutoDemandSource(now=Date.now()){
+            return amtvConfirmedAt>0&&amtvConfirmedAt<=now&&now-amtvConfirmedAt<=AMTV_FRESH_FOR?'amtv':'amvgg';
+        }
+        function updateAutomaticDemand(rows,now=Date.now()){
+            const date=Date.parse(String(rows.find(row=>row.amtv_demand_updated_at)?.amtv_demand_updated_at??''));
+            amtvConfirmedAt=Number.isFinite(date)&&date<=now?date:0;
+            if(!amtvConfirmedAt||now-amtvConfirmedAt>AMTV_FRESH_FOR){
+                const rated=new Map(rows.filter(row=>['d','nd','md'].some(key=>demandScore(row[key])))
+                    .map(row=>[catalogPetKey(row.n),row]));
+                const stages={R0:'d',N0:'nd',M0:'md'};
+                const matches=new Set();
+                let latest=0;
+                for(const record of PROVIDER_HISTORY){
+                    if(record.provider_source!=='amtv')continue;
+                    const key=stages[record.provider_variant];
+                    const name=catalogPetKey(record['pet name']??record.name);
+                    const value=demandScore(record.provider_demand);
+                    const time=Date.parse(record.timestamp??record.date??record.time);
+                    if(!key||!value||!(time>=now-AMTV_FRESH_FOR&&time<=now))continue;
+                    if(value!==demandScore(rated.get(name)?.[key]))continue;
+                    matches.add(name);
+                    latest=Math.max(latest,time);
+                }
+                if(matches.size>=Math.max(100,rated.size*.8))amtvConfirmedAt=latest;
+            }
+            const source=chooseAutoDemandSource(now);
+            if(source===autoDemandSource)return false;
+            autoDemandSource=source;
+            return true;
+        }
+        function preferredDemandSource(){
+            return selectedDemandSource==='auto'?autoDemandSource:selectedDemandSource==='amvgg'?'amvgg':'amtv';
+        }
+        function scoreDemand(p){
+            const key=p.type==='neon'?'nd':p.type==='mega'?'md':'d';
+            const sheetKey='_sheet_'+key;
+            const amtv=demandScore(Object.hasOwn(p,sheetKey)?p[sheetKey]:p[key]);
+            const amvgg=demandScore(amvggPetStars(p),3);
+            const preferred=preferredDemandSource();
+            const scores={amtv,amvgg};
+            const alternate=preferred==='amtv'?'amvgg':'amtv';
+            const source=selectedDemandSource==='auto'&&!scores[preferred]&&scores[alternate]?alternate:preferred;
+            return {source,score:scores[source]||null};
+        }
+        function applyDemandSource(p){
+            for(const key of ['d','nd','md']){
+                if(!Object.hasOwn(p,'_sheet_'+key))p['_sheet_'+key]=p[key];
+            }
+            for(const [stage,key] of [['reg','d'],['neon','nd'],['mega','md']]){
+                p[key]=scoreDemand({...p,type:stage}).score??0;
+            }
+            return p;
+        }
         function demandSourceLabel(){
-            return selectedDemandSource==='amvgg'?'AMVGG stars':selectedDemandSource==='both'?'AMVGG stars and AMTV score':'AMTV score';
+            if(selectedDemandSource==='auto'){
+                return autoDemandSource==='amtv'?'Automatic · recent AMTV scores':'Automatic · AMVGG stars; AMTV recency unconfirmed';
+            }
+            if(selectedDemandSource==='amvgg')return 'AMVGG stars';
+            if(selectedDemandSource==='both')return 'AMVGG stars and AMTV score';
+            return amtvConfirmedAt&&chooseAutoDemandSource()==='amtv'?'AMTV score':'AMTV score · saved';
         }
         function amvggPetStars(p){
             const stage=p.type==='neon'?1:p.type==='mega'?2:0;
@@ -2577,16 +2649,35 @@ function validateCatalogCsv(csv){
                 span.style.color=value>0?getDemandColor(value):'var(--subtext)';
                 return span;
             };
-            if(selectedDemandSource!=='amtv'){
+            const source=scoreDemand(p).source;
+            if(source==='amvgg'||selectedDemandSource==='both'){
                 const rating=validStars?'★'.repeat(stars)+'☆'.repeat(3-stars):'— stars';
                 label.append(metric(rating,validStars?demandScore(stars,3):0));
             }
             if(selectedDemandSource==='both')label.append(' · ');
-            if(selectedDemandSource!=='amvgg')label.append(metric(number>0?number.toFixed(1)+'/10':'—/10',number));
+            if(source==='amtv')label.append(metric(number>0?number.toFixed(1)+'/10':'—/10',number));
+            if(selectedDemandSource==='auto'){
+                label.title=source==='amvgg'?'AMVGG demand stars':autoDemandSource==='amvgg'?'Saved AMTV demand':'AMTV demand score';
+                label.append(' · '+(source==='amvgg'?'AMVGG':autoDemandSource==='amvgg'?'AMTV saved':'AMTV'));
+            }
             return label;
         }
-        function demandHistorySource(){return selectedDemandSource==='amvgg'?'amvgg':'amtv'}
-        function setDemandSource(source){if(!['amtv','amvgg','both'].includes(source))return;selectedDemandSource=source;ALL_PETS.forEach(applyDemandSource);const by=new Map(ALL_PETS.map(p=>[p.n,p]));for(const k of ['A','B','inv'])state[k]=state[k].map(p=>{const b=by.get(p.n);return b?{...p,...b,type:p.type,f_st:p.f_st,r_st:p.r_st,uid:p.uid}:applyDemandSource(p)});syncSourceButtons();buildDynamicHTT();render();saveTrade();if(currentTab==='trades')renderTradeBoard();if(currentTab==='lists')switchListsTab(_listsSubTab);if(document.getElementById('invOverlay')?.style.display==='flex')renderInventory()}
+        function refreshDemandDisplays(){
+            ALL_PETS.forEach(applyDemandSource);
+            for(const side of ['A','B','inv'])state[side].forEach(applyDemandSource);
+            syncSourceButtons();
+            buildDynamicHTT();
+            render();
+            if(currentTab==='trades')renderTradeBoard();
+            if(currentTab==='lists')switchListsTab(_listsSubTab);
+            if(document.getElementById('invOverlay')?.style.display==='flex')renderInventory();
+        }
+        function setDemandSource(source){
+            if(!demandSources.includes(source))return;
+            selectedDemandSource=source;
+            refreshDemandDisplays();
+            saveTrade();
+        }
         async function loadPetData(refresh=false) {
             if(catalogRefreshBusy||!marketCanRefresh())return;
             const signal=marketRequests.signal;
@@ -2741,7 +2832,9 @@ function validateCatalogCsv(csv){
                 catalogStatus=fromFallback?'fallback':fromCache?'cached':'checked';
                 providerOrigins=sourceStatuses;
                 if(origin==='live')catalogCheckedAt=Date.now();
+                const demandChanged=updateAutomaticDemand(data);
                 if(unchanged){
+                    if(demandChanged&&selectedDemandSource==='auto')refreshDemandDisplays();
                     updateCatalogBadge();
                     void fetchHistory();
                     return;
@@ -2789,6 +2882,11 @@ function validateCatalogCsv(csv){
                 if(refresh){
                     catalogStatus='failed';
                     providerOrigins=Object.fromEntries(Object.entries(providerOrigins).map(([source,origin])=>[source,origin==='live'?'retained':origin]));
+                    const nextAutoSource=chooseAutoDemandSource();
+                    if(autoDemandSource!==nextAutoSource){
+                        autoDemandSource=nextAutoSource;
+                        if(selectedDemandSource==='auto')refreshDemandDisplays();
+                    }
                     updateCatalogBadge();
                     void fetchHistory();
                 }else{
@@ -3202,7 +3300,7 @@ function updateCatalogBadge() {
                 'Last successful check: '+(catalogCheckedAt?format(catalogCheckedAt):'not available this session'),
                 'Elvebredd values: '+feedStatusText(providerOrigins.elve),
                 'AMVGG Ride Pot: '+feedStatusText(providerOrigins.amvgg)+(catalogRidePotCapturedAt?' · '+format(catalogRidePotCapturedAt):''),
-                'AMTV demand: '+feedStatusText(providerOrigins.amtv),
+                'AMTV demand: '+feedStatusText(providerOrigins.amtv)+(amtvConfirmedAt?' · rankings recorded '+format(amtvConfirmedAt):' · update time unconfirmed'),
                 'History: '+feedStatusText(historyOrigin)+(Number.isFinite(history)&&history>0?' · latest record '+format(history):''),
                 'Retrieving a feed checks availability. The update time comes from the data.'
             ].join('\n');
@@ -3461,14 +3559,13 @@ function updateCatalogBadge() {
             return value.toFixed(2);
         }
         function exactDemand(p){
-            const v=selectedDemandSource==='amvgg'?demandScore(amvggPetStars(p),3):Number(p[p.type==='neon'?'nd':p.type==='mega'?'md':'d']);
-            return Number.isFinite(v)&&v>0&&v<=10?v:null;
+            return scoreDemand(p).score;
         }
         function syncSourceButtons(){
             for(const [id,mode] of [['btnValue','value'],['btnBaseless','baseless'],['btnCombined','combined']]){const el=document.getElementById(id);if(el){el.classList.toggle('active',state.mode===mode);el.setAttribute('aria-pressed',String(state.mode===mode))}}
             for(const id of ['calcValueSource','listValueSource']){const select=document.getElementById(id);if(select)select.value=state.mode;}
             const vb=document.getElementById('btnValue');if(vb)vb.textContent=state.mode==='combined'?'Combined':'Value';if(vb&&state.mode==='combined'){vb.classList.add('active');vb.setAttribute('aria-pressed','true')}
-            const ds=document.getElementById('calcDemandSource');if(ds)ds.value=selectedDemandSource;const dn=document.getElementById('calcDemandNote');if(dn)dn.textContent='Demand: '+demandSourceLabel()+(selectedDemandSource==='both'?' · comparisons use the AMTV score.':' · missing ratings remain unknown.');
+            const ds=document.getElementById('calcDemandSource');if(ds)ds.value=selectedDemandSource;const dn=document.getElementById('calcDemandNote');if(dn)dn.textContent='Demand: '+demandSourceLabel()+(selectedDemandSource==='both'?' · comparisons use the AMTV score.':selectedDemandSource==='auto'?' · each pet shows its rating source.':' · missing ratings remain unknown.');
             const note=document.getElementById('calcSourceNote');
             if(!note)return;
             if(state.mode==='combined'){
