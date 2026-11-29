@@ -267,8 +267,12 @@
             display: flex; align-items: center; justify-content: center; transition: all 0.2s;
         }
         .t-btn.active { background: #3b82f6; color: white; }
-        .lock-btn { position:absolute; bottom:26px; right:3px; background:#1e293b; border:1.5px solid #475569; color:#94a3b8; border-radius:7px; font-size:14px; padding:5px 7px; cursor:pointer; z-index:12; transition:0.15s; line-height:1; box-shadow:0 1px 4px rgba(0,0,0,0.4); }
-        .lock-btn:hover { border-color:#f59e0b; color:#f59e0b; transform:scale(1.12); }
+        .inv-card-actions { display:flex; justify-content:flex-end; gap:3px; width:100%; margin-bottom:6px; }
+        .inv-card-actions button { display:grid; place-items:center; width:24px; height:24px; padding:0; box-sizing:border-box; line-height:1; cursor:pointer; }
+        .inv-card-actions .del { position:static; border:1px solid var(--panel); border-radius:6px; }
+        .inv-match-btn,.lock-btn { background:#1e293b; border:1.5px solid #475569; color:#cbd5e1; border-radius:6px; font-size:12px; }
+        #invGrid .card-img-container { position:relative; }
+        .lock-btn:hover { border-color:#f59e0b; color:#f59e0b; }
         .lock-btn.locked { background:#f59e0b22; border-color:#f59e0b; color:#f59e0b; box-shadow:0 0 7px #f59e0b55; }
         .card.pet-locked { opacity:0.6; }
         .card.pet-locked::after { content:'🔒'; position:absolute; top:50%; left:50%; transform:translate(-50%,-60%); font-size:1.4em; pointer-events:none; opacity:0.7; }
@@ -304,7 +308,7 @@
         }
         .v-diff { font-weight: 800; font-size: clamp(0.9em, 3vw, 1.2em); margin-bottom: 5px; color: white; }
         .v-sub { color: var(--subtext); font-style: italic; font-size: clamp(0.75em, 2vw, 0.95em); margin-bottom: 18px; line-height: 1.4; padding: 0 10px; }
-        .trade-advice { margin: -4px 0 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 12px; text-align: left; }
+        .trade-advice { margin: 10px 12px 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 12px; text-align: left; }
         .trade-advice[hidden] { display: none; }
         .trade-advice-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: .88rem; }
         .trade-advice-header strong[data-tone="go"] { color: var(--win); }
@@ -315,8 +319,9 @@
         #tradeAdviceDetails h3 { margin: 16px 0 4px; font-size: .95rem; }
         #tradeAdviceDetails li { margin: 8px 0; line-height: 1.45; font-size: .88rem; overflow-wrap: anywhere; }
         @media(max-width: 600px) {
-            .verdict-box:has(.trade-advice:not([hidden])) .gauge-wrapper { height: 12px; margin-bottom: 8px; }
-            .verdict-box:has(.trade-advice:not([hidden])) .v-sub { margin-bottom: 8px; }
+            .trade-advice { margin: 6px; padding: 6px; }
+            .trade-advice-header { gap: 4px; font-size: .75rem; }
+            .trade-advice p { font-size: .7rem; }
         }
         .switches { display: inline-flex; background: #0f172a; padding: 5px; border-radius: 25px; align-items: center; gap: 10px; }
         .sw-btn { background: transparent; border: none; color: var(--subtext); padding: 8px 24px; border-radius: 20px; cursor: pointer; font-weight: 800; }
@@ -767,7 +772,7 @@
             .card-stack-badge { font-size: 0.6em; padding: 1px 5px; }
             .del { width: 18px; height: 18px; font-size: 10px; top: -5px; right: -5px; }
             .t-btn { width: 17px; height: 17px; font-size: 0.58em; }
-            .lock-btn { font-size: 11px; padding: 3px 5px; bottom: 20px; }
+            .lock-btn { font-size: 11px; }
             .plus { height: 80px; font-size: 1.6em; border-radius: 10px; }
 
             /* ── VERDICT BOX: full-width bottom sheet ── */
@@ -1509,6 +1514,13 @@
                 </div>
                 <span class="p-total" id="totB">0.000</span>
             </div>
+            <section class="trade-advice" id="tradeAdvice" hidden aria-label="Trade recommendation">
+                <div class="trade-advice-header">
+                    <strong id="tradeAdviceLabel" aria-live="polite"></strong>
+                    <button type="button" id="tradeAdviceOpen" onclick="document.getElementById('tradeAdviceDialog').showModal()">Why?</button>
+                </div>
+                <p id="tradeAdviceReason"></p>
+            </section>
             <div class="grid" id="gridB"></div>
             <div class="inv-suggest-container" id="tradeTargets" hidden>
                 <div class="inv-suggest-title">Pets to trade for</div>
@@ -1528,13 +1540,6 @@
         <div id="vSub" class="v-sub">Add pets to calculate trade results</div>
         <!-- Mobile-only speed+flip info (hidden on desktop via CSS) -->
         <div id="verdictMobileInfo" class="verdict-mobile-info"></div>
-        <section class="trade-advice" id="tradeAdvice" hidden aria-label="Trade recommendation">
-            <div class="trade-advice-header">
-                <strong id="tradeAdviceLabel" aria-live="polite"></strong>
-                <button type="button" id="tradeAdviceOpen" onclick="document.getElementById('tradeAdviceDialog').showModal()">Why?</button>
-            </div>
-            <p id="tradeAdviceReason"></p>
-        </section>
         <div class="switches">
             <button class="sw-btn active" id="btnValue" onclick="setMode('value')">Value</button>
             <button class="sw-btn" id="btnBaseless" onclick="setMode('baseless')">Frost</button>
@@ -2543,6 +2548,11 @@ function validateCatalogCsv(csv){
                 void fetchHistory();
                 if(!refresh){
                     restoreTrade();
+                    if('requestIdleCallback' in window){
+                        window.requestIdleCallback(renderInventoryCards,{timeout:600});
+                    }else{
+                        setTimeout(renderInventoryCards,0);
+                    }
                 }else{
                     // Preserve live calculator edits and exact variants; update only market fields.
                     const byName=new Map(ALL_PETS.map(p=>[p.n,p]));
@@ -3228,7 +3238,14 @@ function updateCatalogBadge() {
         // Renders the inventory grid and updates all stat displays.
         // Groups identical pets (same name+type+fly+ride) into stacks shown with x2/x3 badge.
         // Also updates: total value, avg demand, milestone badges, and AI suggestions.
-        function renderInventory() {
+        let lastInventoryMarkup=null;
+
+        function renderInventory(){
+            renderInventoryCards();
+            updateAISuggestions(state.inv);
+        }
+
+        function renderInventoryCards() {
             const list = state.inv;
             const grid = document.getElementById('invGrid');
             const cardMarkup = [];
@@ -3246,17 +3263,21 @@ function updateCatalogBadge() {
                 const valTotal = calculatePetVal(p, state.mode) * count;
                 const stackUidsString = JSON.stringify(stack.map(item => item.uid));
                 const rarityColor = getRarityColor(p.cat);
+                const locked = lockedPets.has(p.n);
+                const lockLabel = locked ? 'Unlock from AI' : 'Lock from AI';
                 cardMarkup.push(`
-                    <div class="card ${lockedPets.has(p.n) ? 'pet-locked' : ''}" style="border-color: ${lockedPets.has(p.n) ? '#f59e0b' : rarityColor}" data-petname="${p.n}" data-side="inv" data-uid="${p.uid}">
-                        ${count > 1 ? `<div class="card-stack-badge">x${count}</div>` : ''}
-                        <div class="del" onclick="removeStack('inv', ${stackUidsString})">✕</div>
-                        <div style="position: absolute; top: 5px; right: 28px; background: var(--panel); border-radius: 5px; padding: 2px 4px; font-size: 10px; cursor: pointer; border: 1px solid var(--border); z-index: 12;" onclick="findSimilarToPet(${valTotal})">🔍</div>
-                        <button class="lock-btn ${lockedPets.has(p.n) ? 'locked' : ''}" onclick="toggleLockPet('${p.n.replace(/'/g,"\'")}')" title="${lockedPets.has(p.n) ? 'Unlock from AI' : 'Lock from AI'}">${lockedPets.has(p.n) ? '🔒' : '🔓'}</button>
+                    <div class="card ${locked ? 'pet-locked' : ''}" style="border-color: ${locked ? '#f59e0b' : rarityColor}" data-petname="${escapeCalcHTML(p.n)}" data-side="inv" data-uid="${p.uid}">
+                        <div class="inv-card-actions">
+                            <button type="button" class="lock-btn ${locked ? 'locked' : ''}" onclick="toggleLockPet(this.closest('.card').dataset.petname)" title="${lockLabel}" aria-label="${lockLabel}" aria-pressed="${locked}">${locked ? '🔒' : '🔓'}</button>
+                            <button type="button" class="inv-match-btn" onclick="findSimilarToPet(${valTotal})" title="Find value matches" aria-label="Find value matches">🔍</button>
+                            <button type="button" class="del" onclick="removeStack('inv', ${stackUidsString})" title="Remove pet" aria-label="Remove pet">✕</button>
+                        </div>
                         <div class="card-img-container" 
                              oncontextmenu="handlePetContext(event, ${JSON.stringify(p).replace(/"/g, '&quot;')})"
                              ondblclick="duplicate('inv', ${p.uid})"
                              title="Right click for Qty | Shift + Right click for Graph | Long-press on mobile">
                              ${petImgTag(p.n, 'width:100%;height:100%;object-fit:contain')}
+                             ${count > 1 ? `<div class="card-stack-badge">x${count}</div>` : ''}
                         </div>
                         <div class="card-name">${p.n}${getTrendIcons(p)}</div>
                         <div class="card-val">${exactPetValue(p,state.mode)===null?"N/A":valTotal.toFixed(2)}</div>
@@ -3269,7 +3290,11 @@ function updateCatalogBadge() {
                         </div>
                     </div>`);
             });
-            grid.innerHTML = cardMarkup.join('');
+            const markup=cardMarkup.join('');
+            if(markup!==lastInventoryMarkup){
+                grid.innerHTML=markup;
+                lastInventoryMarkup=markup;
+            }
             const finalVal = totalV.toFixed(2);
             const missingCount=list.filter(p=>exactPetValue(p,state.mode)===null).length;
             document.getElementById('invTotalValue').innerText = finalVal;
@@ -3281,7 +3306,6 @@ function updateCatalogBadge() {
             document.getElementById('mile-3').classList.toggle('active', v >= 50);
             document.getElementById('mile-4').classList.toggle('active', v >= 100);
             document.getElementById('mile-5').classList.toggle('active', v >= 155);
-            updateAISuggestions(list);
         }
 
         function removeStack(s, uids) { pushState(); state[s] = state[s].filter(x => x.uid !== uids[0]); renderInventory(); saveTrade(); }
