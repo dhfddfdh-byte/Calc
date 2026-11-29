@@ -1,15 +1,22 @@
 const CACHE = 'calc-market-feeds-v1';
 const MAX_FEED_BYTES = 16_000_000;
 
-export async function fetchFeed(url, {timeout = 8000, gzip = false} = {}) {
- const response = await fetch(url, {cache: 'no-cache', signal: AbortSignal.timeout(timeout)});
- if (!response.ok) throw Error('Feed HTTP '+response.status);
- if (Number(response.headers.get('content-length')) > MAX_FEED_BYTES) throw Error('Feed too large');
- const body = gzip ? response.body.pipeThrough(new DecompressionStream('gzip')) : response.body;
- const reader = body.getReader();
- const decoder = new TextDecoder();
- let length = 0, text = '';
+export async function fetchFeed(url, {timeout = 8000, gzip = false, signal} = {}) {
+ signal?.throwIfAborted();
+ const request = new AbortController();
+ const stop = () => request.abort(signal.reason);
+ signal?.addEventListener('abort',stop,{once:true});
+ const deadline = setTimeout(()=>request.abort(new DOMException('Feed timed out','TimeoutError')),timeout);
+ let body,reader;
  try {
+  const response = await fetch(url,{cache:'no-cache',signal:request.signal});
+  body = response.body;
+  if (!response.ok) throw Error('Feed HTTP '+response.status);
+  if (Number(response.headers.get('content-length')) > MAX_FEED_BYTES) throw Error('Feed too large');
+  if (gzip) body = body.pipeThrough(new DecompressionStream('gzip'));
+  reader = body.getReader();
+  const decoder = new TextDecoder();
+  let length = 0, text = '';
   while (true) {
    const {done,value} = await reader.read();
    if (done) return text+decoder.decode();
@@ -18,7 +25,14 @@ export async function fetchFeed(url, {timeout = 8000, gzip = false} = {}) {
    text += decoder.decode(value,{stream:true});
   }
  } finally {
-  await reader.cancel().catch(()=>{});
+  clearTimeout(deadline);
+  signal?.removeEventListener('abort',stop);
+  if (reader) {
+   await reader.cancel().catch(()=>{});
+   reader.releaseLock();
+  } else if (body) {
+   await body.cancel().catch(()=>{});
+  }
  }
 }
 
@@ -36,12 +50,15 @@ export async function storeFeed(key, text) {
  } catch { /* Storage can be disabled or full. */ }
 }
 
-export async function firstUsableFeed(candidates, parse) {
+export async function firstUsableFeed(candidates, parse, signal) {
  for (const [origin,read] of candidates) {
+  signal?.throwIfAborted();
   try {
    const text = await read();
+   signal?.throwIfAborted();
    if (typeof text === 'string' && text.trim()) return {origin,text,data:parse(text)};
   } catch (error) {
+   signal?.throwIfAborted();
    console.warn('Calc '+origin+' feed unavailable',error.message);
   }
  }
