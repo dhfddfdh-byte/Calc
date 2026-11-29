@@ -1,8 +1,16 @@
-import {parseListings,matchInventory,normalizePetName,petKey} from './scout.mjs';
+import {createDraft,parseListings,matchInventory,normalizePetName,petKey} from './scout.mjs';
 import {evaluateTrade,variantKey,makeMarket,resolveMetric} from './market.mjs';
 import {trackerSettings,activeListings} from './tracker.mjs';
 import {CONFIG} from './config.mjs';
 const sites={elve:'https://elvebredd.com/trade-center',amvgg:'https://amvgg.com/trades'};
+const posting={elve:'https://elvebredd.com/create-listing?return=trade',amvgg:'https://amvgg.com/trades/create'};
+const IMPORT_KEY='calc_scout_imports';
+export function reviewListing(t){
+ if(t.source==='elve'&&/^[a-z0-9_-]{1,128}$/i.test(t.id)&&!/^manual-|^import-/i.test(t.id)){
+  const url=new URL(sites.elve);url.searchParams.set('listing',t.id);return url.href;
+ }
+ return sites[t.source];
+}
 const labels={R0:'Regular',RF:'F',RR:'R',RFR:'FR',N0:'Neon',NF:'NF',NR:'NR',NFR:'NFR',M0:'Mega',MF:'MF',MR:'MR',MFR:'MFR'};
 export function decodeVariant(name,variant='Reg'){
  const v=String(variant).toUpperCase().trim(),code=({REG:'R0',NORMAL:'R0',F:'RF',R:'RR',FR:'RFR',N:'N0',NEON:'N0',M:'M0',MEGA:'M0'})[v]||v;
@@ -46,7 +54,13 @@ export function mountScout(root,bridge){
  const select=opts=>{const n=el('select');for(const [v,l] of opts){const o=el('option',l);o.value=v;n.append(o)}return n};
  const label=(text,n)=>{const l=el('label');l.append(el('span',text),n);return l};
  let prefs;try{prefs=trackerSettings(JSON.parse(localStorage.getItem('calc_tracker_settings')||'{}'))}catch{prefs=trackerSettings()}
- let imports=[],live=[],market=null,timer=null,busy=false,limit=40;
+ let imports=[];
+ try{imports=importScout(JSON.parse(localStorage.getItem(IMPORT_KEY)||'[]'))}catch{}
+ let live=[],market=null,timer=null,busy=false,limit=40;
+ function saveImports(){
+  try{localStorage.setItem(IMPORT_KEY,JSON.stringify(imports))}
+  catch{msg.textContent='Storage is full. Offers are available until this page closes.'}
+ }
  const configured=!!CONFIG.listingsUrl&&!!CONFIG.marketUrl;
  const head=panel(),status=el('p','','scout-v2-muted');status.setAttribute('role','status');
  head.append(el('h2','Trade Scout'),el('p','Find offers using your existing inventory and demand settings.'),status);
@@ -60,19 +74,35 @@ export function mountScout(root,bridge){
  const profit=input('number',prefs.minProfit),loss=input('number',prefs.maxDemandLoss),demand=input('number',prefs.minReceiveDemand);
  profit.min=5;profit.max=10000;loss.min=0;loss.max=1;loss.step=.1;demand.min=0;demand.max=10;demand.step=.5;
  controls.append(label('Site',source),label('Search',query),label('Minimum profit %',profit),label('Maximum demand loss',loss),label('Minimum received demand',demand),label('My inventory only',owned),label('Matches thresholds only',wins),label('Verified active only',active));
+ const poster=panel(),postControls=row();
+ poster.append(el('h3','Post a trade'),el('p','Use the pets on calculator sides A and B to prepare your listing.'),postControls);
+ const postStatus=el('p','','scout-v2-muted');postStatus.setAttribute('role','status');poster.append(postStatus);
+ for(const [provider,labelText] of [['elve','Elvebredd'],['amvgg','AMVGG']]){
+  const a=el('a','Open '+labelText+' post form','nav-btn');
+  a.href=posting[provider];a.target='_blank';a.rel='noopener noreferrer';
+  postControls.append(a,button('Copy '+labelText+' draft',async()=>{
+   try{
+    const {give,receive}=bridge.draft();
+    const draft=createDraft(give,receive,provider);
+    const display=items=>items.map(p=>p.name+' | '+variantKey(p.type,p.fly,p.ride)).join('\n');
+    await navigator.clipboard.writeText('You give\n'+display(draft.give)+'\n\nYou receive\n'+display(draft.receive));
+    postStatus.textContent='Draft copied. Enter the pets in the provider form and submit there.';
+   }catch(e){postStatus.textContent=e.message}
+  }));
+ }
  const intake=panel(),details=el('details');details.append(el('summary','Add or import an offer'));
  const site=select([['amvgg','AMVGG'],['elve','Elvebredd']]),give=el('textarea'),receive=el('textarea');give.rows=3;receive.rows=3;give.placeholder='Kangaroo | FR';receive.placeholder='Turtle | FR';
  const file=input('file');file.accept='.json,application/json';const paste=el('textarea');paste.rows=3;paste.placeholder='Paste listing JSON';
  const msg=el('p','','scout-v2-muted');msg.setAttribute('role','status');
  const lines=s=>s.split(/\n/).map(x=>x.trim()).filter(Boolean).map(x=>{const [name,variant='Reg']=x.split('|').map(v=>v.trim());return decodeVariant(name,variant)});
- function add(rows){const by=new Map(imports.map(t=>[JSON.stringify([t.source,t.id]),t]));for(const t of rows)by.set(JSON.stringify([t.source,t.id]),t);imports=[...by.values()].slice(-5000);limit=40;render()}
- function importText(text){try{add(importScout(text,site.value));msg.textContent='Offers added. Availability is not verified.'}catch(e){msg.textContent=e.message}}
- details.append(el('p','Enter one pet per line: name | variant (Reg, F, R, FR, NFR, MFR, etc.). Repeat lines for quantity.'),label('Provider',site),label('You give',give),label('You receive',receive),button('Add offer',()=>{try{const t={source:site.value,id:'manual-'+crypto.randomUUID(),observedAt:new Date().toISOString(),requesting:lines(give.value),offering:lines(receive.value)};add(importScout([t],site.value));give.value=receive.value='';msg.textContent='Offer added'}catch(e){msg.textContent=e.message}}),el('p','Or import a listing export (JSON).'),file,paste,button('Import JSON',()=>importText(paste.value)),button('Clear imported offers',()=>{imports=[];render()}),msg);
+ function add(rows){const by=new Map(imports.map(t=>[JSON.stringify([t.source,t.id]),t]));for(const t of rows)by.set(JSON.stringify([t.source,t.id]),t);imports=[...by.values()].slice(-5000);limit=40;render();saveImports()}
+ function importText(text){try{msg.textContent='Offers imported for review.';add(importScout(text,site.value))}catch(e){msg.textContent=e.message}}
+ details.append(el('p','Enter one pet per line: name | variant (Reg, F, R, FR, NFR, MFR, etc.). Repeat lines for quantity.'),label('Provider',site),label('You give',give),label('You receive',receive),button('Add offer',()=>{try{const t={source:site.value,id:'manual-'+crypto.randomUUID(),observedAt:new Date().toISOString(),requesting:lines(give.value),offering:lines(receive.value)};add(importScout([t],site.value));give.value=receive.value='';msg.textContent='Offer added'}catch(e){msg.textContent=e.message}}),el('p','Or import a listing export (JSON).'),file,paste,button('Import JSON',()=>importText(paste.value)),button('Clear imported offers',()=>{imports=[];saveImports();render()}),msg);
  file.onchange=async()=>{const f=file.files[0];if(f){if(f.size>5*1024*1024){msg.textContent='File too large';return}try{importText(await f.text())}catch(e){msg.textContent=e.message}}};
  intake.append(details);
  const results=panel(),count=el('h3','Offers'),cards=el('div');results.append(count,cards);
  const more=button('Show more',()=>{limit+=40;render()});results.append(more);
- root.replaceChildren(head,filter,intake,results);
+ root.replaceChildren(head,filter,intake,results,poster);
  const name=p=>p.name+' · '+labels[variantKey(p.type,p.fly,p.ride)];
  function settings(){return trackerSettings({minProfit:Number(profit.value),maxDemandLoss:Number(loss.value),minReceiveDemand:Number(demand.value),inventoryOnly:owned.checked})}
  function lookup(p,s,verified){if(verified&&market){const id=normalizePetName(p.name),v=variantKey(p.type,p.fly,p.ride),value=resolveMetric(market,id,v,s,'value'),d=resolveMetric(market,id,v,'amtv','demand');return {value:value.value,unit:value.unit,demand:d.value,stale:value.stale||d.stale||value.value===null||d.value===null}}return bridge.lookup(p,s)}
@@ -94,7 +124,7 @@ export function mountScout(root,bridge){
     const card=el('article',undefined,'scout-v2-offer'),heading=row();heading.append(el('strong',r.t.source==='elve'?'Elvebredd':'AMVGG'),el('span',r.t.verified?'Verified active':'Unverified import','scout-v2-muted'));card.append(heading);
     if(r.t.username)card.append(el('p',r.t.username));
     card.append(el('p','You give: '+r.t.requesting.map(name).join(' + ')),el('p','You receive: '+r.t.offering.map(name).join(' + ')),el('strong',r.gain===null?'Value unavailable':(r.gain>=0?'+':'')+r.gain.toFixed(1)+'% estimated profit'),el('p',r.loss===null?'Demand unavailable':'Demand change: '+(-r.loss).toFixed(2)),el('p',r.match.affordable?'Inventory match':r.match.missing.length+' missing or unavailable pet(s)'),el('p',r.verifiedWin?'Verified match':r.meets?'Meets thresholds · verify current offer':'Does not meet all thresholds','scout-v2-muted'));
-    const buttons=row(),a=el('a','Review on website','nav-btn');a.href=sites[r.t.source];a.target='_blank';a.rel='noopener noreferrer';buttons.append(a,button('Open in calculator',()=>bridge.open(r.t)));card.append(buttons);cards.append(card);
+    const buttons=row(),a=el('a','Review on website','nav-btn');a.href=reviewListing(r.t);a.target='_blank';a.rel='noopener noreferrer';buttons.append(a,button('Open in calculator',()=>bridge.open(r.t)));card.append(buttons);cards.append(card);
    }
    if(!ranked.length)cards.append(el('p','No matching offers. Add an offer or adjust your filters.','scout-v2-muted'));
    if(!configured)status.textContent='Live feeds not connected · '+inv.filter(p=>!p.locked&&!p.reserved).length+' eligible inventory pets. Manual comparison available.';

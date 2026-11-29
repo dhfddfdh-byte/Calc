@@ -1496,6 +1496,10 @@
                 <span class="p-total" id="totB">0.000</span>
             </div>
             <div class="grid" id="gridB"></div>
+            <div class="inv-suggest-container" id="tradeTargets" hidden>
+                <div class="inv-suggest-title">Pets to trade for</div>
+                <div class="suggest-pill-row" id="tradeTargetList"></div>
+            </div>
         </div>
     </div>
 
@@ -4496,7 +4500,7 @@ function updateCatalogBadge() {
         // Master render function for the Value Calculator tab.
         // Repaints both trade panels (A = You Give, B = You Get),
         // recalculates the verdict, and updates the trade speed suggestions.
-        function render() { renderSide('A'); renderSide('B'); calculate(); updateTradeSuggestions(); }
+        function render() { renderSide('A'); renderSide('B'); calculate(); updateTradeSuggestions(); updateTradeTargets(); }
         function setMode(m){
             if(!['value','baseless','combined'].includes(m))return;
             state.mode=m;syncSourceButtons();render();saveTrade();
@@ -4553,6 +4557,56 @@ function updateCatalogBadge() {
                 if(seen.size>=3)break;
             }
             container.style.display=seen.size?'block':'none';
+        }
+
+        function updateTradeTargets() {
+            const panel = document.getElementById('tradeTargets');
+            const list = document.getElementById('tradeTargetList');
+            list.replaceChildren();
+            panel.hidden = true;
+            const values = state.A.map(exactSuggestionValue);
+            if (!values.length || values.some(value => value === null)) return;
+            const budget = values.reduce((total, value) => total + value, 0);
+            const offered = new Set(state.A.map(p => p.n));
+            const demands = state.A.map(exactDemand);
+            const averageDemand = demands.every(d => d !== null)
+                ? demands.reduce((sum,d,i) => sum + d * values[i], 0) / budget
+                : null;
+            const targets = [];
+            for (const base of ALL_PETS) {
+                if (offered.has(base.n)) continue;
+                let best = null;
+                const pet = {...base};
+                for (const type of ['reg','neon','mega']) {
+                    for (const [f_st,r_st] of [[false,false],[true,false],[false,true],[true,true]]) {
+                        Object.assign(pet,{type,f_st,r_st});
+                        const value = exactSuggestionValue(pet);
+                        const demand = exactDemand(pet);
+                        if (value === null || value < budget * .85 || value > budget || demand === null) continue;
+                        if (averageDemand !== null && demand + .01 < averageDemand) continue;
+                        const score = value / budget + demand * .035;
+                        if (!best || score > best.score) best = {pet:{...pet},value,demand,score};
+                    }
+                }
+                if (best) targets.push(best);
+            }
+            targets.sort((a,b) => b.score - a.score || a.pet.n.localeCompare(b.pet.n));
+            for (const {pet,value,demand} of targets.slice(0,4)) {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'suggest-pill';
+                const variant = [pet.type === 'neon' ? 'N' : pet.type === 'mega' ? 'M' : '', pet.f_st ? 'F' : '', pet.r_st ? 'R' : ''].join('') || 'No potion';
+                button.textContent = pet.n + ' · ' + variant + ' · ' + value.toFixed(2) + ' · Demand ' + demand.toFixed(1);
+                button.onclick = () => {
+                    if (state.B.length && !confirm('Replace the They Give side with this pet?')) return;
+                    pushState();
+                    state.B = [{...pet,uid:Math.random()}];
+                    render();
+                    saveTrade();
+                };
+                list.append(button);
+            }
+            panel.hidden = list.childElementCount === 0;
         }
 
         function applySuggestion(uids) {
@@ -5393,6 +5447,7 @@ if (advisorShowMega) {
                 const toPet=p=>({name:p.n,type:p.type||'reg',fly:p.f_st===true,ride:p.r_st===true});
                 mod.mountScout(root,{
                     inventory:()=>state.inv.map(p=>({...toPet(p),id:String(p.uid),locked:lockedPets.has(p.n)})),
+                    draft:()=>({give:state.A.map(toPet),receive:state.B.map(toPet)}),
                     pending:()=>tbPendingLoad().flatMap(t=>Array.isArray(t.offerPets)?t.offerPets.map(toPet):[]),
                     blocked:()=>new Set(scoutLoadBlocklist().filter(x=>typeof x==='string').map(x=>x.toLowerCase())),
                     lookup:(p,source)=>{
@@ -8077,7 +8132,7 @@ function checkTBAlerts() {
                 // Auto repost: reset timer and open site
                 t.postedAt = Date.now();
                 t.alertFired = false;
-                window.open(t.site === 'elvebredd' ? 'https://elvebredd.com/trade-center' : 'https://amvgg.com/trade', '_blank');
+                window.open(t.site === 'elvebredd' ? 'https://elvebredd.com/trade-center' : 'https://amvgg.com/trades', '_blank');
                 showTBToast(`♻️ Auto-reposted trade on ${t.site === 'elvebredd' ? 'Elvebredd' : 'AMVGG'}!`, '#a855f7');
             } else {
                 showTBToast(`⏰ Time to repost your ${t.site === 'elvebredd' ? 'Elvebredd' : 'AMVGG'} trade!`, '#f59e0b');
@@ -8646,7 +8701,7 @@ function renderTBCard(t) {
     const elapsedStr = elapsed < 3600 ? `${Math.floor(elapsed/60)}m ago` : `${Math.floor(elapsed/3600)}h ${Math.floor((elapsed%3600)/60)}m ago`;
     const verdict   = tbGetVerdict(t);
     const siteColor = t.site === 'elvebredd' ? '#a855f7' : '#38bdf8';
-    const siteUrl   = t.site === 'elvebredd' ? 'https://elvebredd.com/trade-center' : 'https://amvgg.com/trade';
+    const siteUrl   = t.site === 'elvebredd' ? 'https://elvebredd.com/trade-center' : 'https://amvgg.com/trades';
 
     let verdictHtml = '';
 if (verdict && verdict.label !== '?') {
@@ -8831,11 +8886,11 @@ if (verdict && verdict.label !== '?') {
 
     <dialog class="calc-dialog" id="companionSetup">
         <h2>Set up Trade Companion</h2>
-        <p>Get a desktop monitor for Elvebredd and AMVGG. Automatic acceptance is unavailable. Live listing feeds still require configuration.</p>
+        <p>Monitor authorized Elvebredd and AMVGG listings in the background. Review and accept matches on the provider website.</p>
         <label>Minimum profit (%) <input type="number" id="companionProfit" min="5" max="10000" value="10"></label>
         <label>Maximum demand loss (/10) <input type="number" id="companionLoss" min="0" max="1" step=".1" value=".5"></label>
-        <p id="companionNote" role="status">Windows: Python 3 with Tkinter is required.</p>
-        <div class="actions"><a class="primary" id="companionDownload" href="./desktop/Calc-Trade-Companion.py" download>Download app</a><button type="button" id="companionInventory">Export my inventory</button><button type="button" id="companionInstalled">Already installed</button><button type="button" id="companionClose">Cancel</button></div>
+        <p id="companionNote" role="status">Windows · Extract the ZIP and open Start.bat. The companion uses Python 3 with Tk.</p>
+        <div class="actions"><a class="primary" id="companionDownload" href="./desktop/Calc-Trade-Companion.zip" download>Download Trade Companion</a><button type="button" id="companionInventory">Export my inventory</button><button type="button" id="companionInstalled">Already installed</button><button type="button" id="companionClose">Cancel</button></div>
     </dialog>
     <script type="module" src="./src/v2/companion-setup.mjs"></script>
     <script>

@@ -1,12 +1,24 @@
 """Calc Trade Companion: read-only monitoring of an authorized JSON listing feed."""
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
-import json, math, time, threading, queue, webbrowser, urllib.request, urllib.parse
+import json, math, os, re, time, threading, queue, webbrowser, urllib.request, urllib.parse, unicodedata
 from datetime import datetime
-from collections import Counter
+from collections import Counter, OrderedDict
 from pathlib import Path
 
 SITES={"elve":"https://elvebredd.com/trade-center","amvgg":"https://amvgg.com/trades"}
+POST={"elve":"https://elvebredd.com/create-listing?return=trade","amvgg":"https://amvgg.com/trades/create"}
+SETTINGS=Path(os.environ.get("LOCALAPPDATA",str(Path.home())))/"CalcTradeCompanion"/"settings.json"
+MAX_FEED_BYTES=8*1024*1024
+
+
+def review_url(listing):
+    source=listing["source"]
+    ident=listing["id"]
+    if source=="elve" and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}",ident):
+        return SITES[source]+"?"+urllib.parse.urlencode({"listing":ident})
+    return SITES[source]
+
 
 def timestamp(x):
     try:
@@ -18,7 +30,7 @@ def key(p):
     n=p.get("name",p.get("n"));g=p.get("type","reg")
     f=p.get("fly",p.get("f_st",False));r=p.get("ride",p.get("r_st",False))
     if not isinstance(n,str) or not n.strip() or g not in ("reg","neon","mega") or type(f) is not bool or type(r) is not bool: raise ValueError("Invalid pet")
-    return (" ".join(n.casefold().split()),g,f,r)
+    return (" ".join(unicodedata.normalize("NFKC",n).casefold().split()),g,f,r)
 
 def owned(data):
     locked={str(x).casefold() for x in data.get("lockedPets",[])}
@@ -61,6 +73,12 @@ def scan(payload,inv,profit=10,loss=.5,floor=4,now=None):
     return sorted(result,key=lambda x:-x[1])
 
 def fetch(url):
+    path=Path(url).expanduser()
+    if path.is_absolute():
+        with path.open("rb") as file:
+            raw=file.read(MAX_FEED_BYTES+1)
+        if len(raw)>MAX_FEED_BYTES:raise ValueError("Export is too large")
+        return json.loads(raw.decode("utf-8-sig"))
     u=urllib.parse.urlsplit(url)
     if u.scheme!="https" or not u.hostname or u.username or u.password:raise ValueError("Authorized HTTPS feed required")
     class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -68,8 +86,8 @@ def fetch(url):
     req=urllib.request.Request(url,headers={"User-Agent":"CalcCompanion/1.0","Accept":"application/json"})
     with urllib.request.build_opener(NoRedirect()).open(req,timeout=20) as r:
         if r.headers.get_content_type()!="application/json":raise ValueError("Expected JSON feed, not a webpage")
-        raw=r.read(8*1024*1024+1)
-    if len(raw)>8*1024*1024:raise ValueError("Feed too large")
+        raw=r.read(MAX_FEED_BYTES+1)
+    if len(raw)>MAX_FEED_BYTES:raise ValueError("Feed too large")
     return json.loads(raw)
 
 def main():
@@ -78,17 +96,48 @@ def main():
     ttk.Label(frame,text="Trade Companion",font=("Segoe UI",20,"bold")).pack(anchor="w")
     ttk.Label(frame,text="Read-only monitoring. Review offers on the provider website.").pack(anchor="w")
     status=tk.StringVar(value="Import an inventory exported from Calc. No live feed is configured.")
-    url=tk.StringVar();profit=tk.StringVar(value="10");loss=tk.StringVar(value="0.5");floor=tk.StringVar(value="4")
-    inv=Counter();results=[];seen=set();q=queue.Queue();running=False;generation=0;busy=False;timer=None
+    try:
+        config=json.loads(SETTINGS.read_text(encoding="utf-8"))
+        if not isinstance(config,dict):config={}
+    except (ValueError,OSError):config={}
+    url=tk.StringVar(value=config.get("feed",""))
+    profit=tk.StringVar(value=config.get("profit","10"))
+    loss=tk.StringVar(value=config.get("loss","0.5"))
+    floor=tk.StringVar(value=config.get("floor","4"))
+    inventory_path=config.get("inventory","")
+    inv=Counter();results=[];seen=OrderedDict();q=queue.Queue();running=False;generation=0;busy=False;timer=None
+
+    def save_config(resume):
+        SETTINGS.parent.mkdir(parents=True,exist_ok=True)
+        temp=SETTINGS.with_suffix(".tmp")
+        temp.write_text(json.dumps({
+            "inventory":inventory_path,"feed":url.get().strip(),"profit":profit.get(),
+            "loss":loss.get(),"floor":floor.get(),"resume":resume
+        }),encoding="utf-8")
+        temp.replace(SETTINGS)
+
     def load():
-        nonlocal inv,generation
+        nonlocal inv,generation,inventory_path
         path=filedialog.askopenfilename(filetypes=[("Inventory JSON","*.json")])
         if not path:return
         try:
-            inv=owned(json.loads(Path(path).read_text(encoding="utf-8-sig")));generation+=1;clear();status.set(f"{sum(inv.values())} eligible pets")
+            data=json.loads(Path(path).read_text(encoding="utf-8-sig"))
+            inv=owned(data)
+            inventory_path=path
+            prefs=data.get("settings") or {}
+            for field,value in [(profit,prefs.get("minProfit")),(loss,prefs.get("maxDemandLoss")),(floor,prefs.get("minReceiveDemand"))]:
+                if type(value) in (int,float):field.set(str(value))
+            generation+=1;clear();save_config(running)
+            status.set(f"{sum(inv.values())} eligible pets")
         except Exception as e:messagebox.showerror("Import failed",str(e))
     ttk.Button(frame,text="Import Calc inventory",command=load).pack(anchor="w",pady=8)
-    ttk.Label(frame,text="Authorized listing feed URL").pack(anchor="w");ttk.Entry(frame,textvariable=url).pack(fill="x")
+    ttk.Label(frame,text="Authorized listings feed URL or local JSON export").pack(anchor="w")
+    feed_row=ttk.Frame(frame);feed_row.pack(fill="x")
+    ttk.Entry(feed_row,textvariable=url).pack(side="left",fill="x",expand=True)
+    def browse_feed():
+        path=filedialog.askopenfilename(filetypes=[("Listings JSON","*.json")])
+        if path:url.set(path)
+    ttk.Button(feed_row,text="Browse",command=browse_feed).pack(side="right")
     opts=ttk.Frame(frame);opts.pack(fill="x",pady=8)
     for label,var in [("Min profit %",profit),("Max demand loss",loss),("Min demand",floor)]:
         ttk.Label(opts,text=label).pack(side="left");ttk.Entry(opts,width=7,textvariable=var).pack(side="left",padx=6)
@@ -103,20 +152,28 @@ def main():
         n,g,f,r=key(p);return str(p.get("name",p.get("n")))+(" N" if g=="neon" else " M" if g=="mega" else "")+(" F" if f else "")+(" R" if r else "")
     def display(matches):
         clear();results.extend(matches);fresh=False
-        for i,(t,w,d) in enumerate(matches):
+        for i,(t,w,d) in enumerate(matches[:100]):
             tree.insert("","end",iid=str(i),values=(t["source"],f"{w:+.1f}%",f"{d:+.2f}",", ".join(map(label,t["requesting"])),", ".join(map(label,t["offering"]))))
-            k=(t["source"],t["id"]);fresh|=k not in seen;seen.add(k)
+            k=(t["source"],t["id"]);fresh|=k not in seen
+            seen[k]=None
+            seen.move_to_end(k)
+            if len(seen)>5000:seen.popitem(last=False)
         if fresh:root.bell()
-        status.set(f"{len(matches)} qualifying offers. {datetime.now():%H:%M:%S}")
+        status.set(f"{len(matches)} qualifying offers. Showing up to 100. Checked at {datetime.now():%H:%M:%S}.")
     def refresh():
         nonlocal busy
         if busy:return
         try:
             params=(float(profit.get()),float(loss.get()),float(floor.get()));scan({"listings":[]},inv,*params)
-            if not inv:raise ValueError("Import inventory first")
-            feed=url.get().strip();snapshot=inv.copy();g=generation;busy=True
+            if not inventory_path:raise ValueError("Import inventory first")
+            feed=url.get().strip()
+            if not feed:raise ValueError("Add an authorized HTTPS feed or local listing export.")
+            path=inventory_path;g=generation;busy=True
             def worker():
-                try:q.put((g,scan(fetch(feed),snapshot,*params),None))
+                try:
+                    with open(path,encoding="utf-8-sig") as file:
+                        snapshot=owned(json.load(file))
+                    q.put((g,scan(fetch(feed),snapshot,*params),None))
                 except Exception as e:q.put((g,None,str(e)))
             threading.Thread(target=worker,daemon=True).start();status.set("Checking feed...")
         except Exception as e:status.set(str(e))
@@ -125,10 +182,19 @@ def main():
         if running:refresh();timer=root.after(300000,poll)
     def start():
         nonlocal running
-        if not running:running=True;poll()
+        if running:return
+        if not inventory_path or not url.get().strip():
+            status.set("Import inventory and choose a listings feed or export.")
+            return
+        try:
+            save_config(True)
+        except OSError as error:
+            status.set(str(error));return
+        running=True;poll()
     def stop():
         nonlocal running,generation,timer
         running=False;generation+=1
+        save_config(False)
         if timer is not None:root.after_cancel(timer);timer=None
     def check():
         nonlocal busy
@@ -136,7 +202,7 @@ def main():
             while True:
                 g,m,e=q.get_nowait();busy=False
                 if g!=generation:continue
-                if e:clear();stop();status.set("Feed unavailable; paused. "+e)
+                if e:clear();status.set("Feed unavailable. "+e+(" Retrying in five minutes." if running else ""))
                 else:display(m)
         except queue.Empty:pass
         if any(not 0<=time.time()-timestamp(t["verifiedAt"])<=300 or (t.get("expiresAt") is not None and timestamp(t["expiresAt"])<=time.time()) for t,_,_ in results):
@@ -147,8 +213,14 @@ def main():
         if not sel:return
         t,_,_=results[int(sel[0])]
         if not 0<=time.time()-timestamp(t["verifiedAt"])<=300 or (t.get("expiresAt") is not None and timestamp(t["expiresAt"])<=time.time()):clear();return
-        webbrowser.open(SITES[t["source"]])
-    for title,cmd in [("Check now",refresh),("Start monitoring",start),("Stop",stop),("Review on website",review)]:ttk.Button(buttons,text=title,command=cmd).pack(side="left",padx=3)
-    ttk.Label(frame,textvariable=status,wraplength=790).pack(anchor="w");check();root.mainloop()
+        webbrowser.open(review_url(t))
+    for title,cmd in [("Check now",refresh),("Start monitoring",start),("Stop",stop),("Minimize",root.iconify),("Review on website",review)]:ttk.Button(buttons,text=title,command=cmd).pack(side="left",padx=3)
+    post_row=ttk.Frame(frame);post_row.pack(fill="x")
+    ttk.Button(post_row,text="Post on Elvebredd",command=lambda:webbrowser.open(POST["elve"])).pack(side="left",padx=3)
+    ttk.Button(post_row,text="Post on AMVGG",command=lambda:webbrowser.open(POST["amvgg"])).pack(side="left",padx=3)
+    ttk.Label(frame,textvariable=status,wraplength=790).pack(anchor="w")
+    if config.get("resume") and inventory_path and url.get().strip():
+        root.after(500,start)
+    check();root.mainloop()
 
 if __name__=="__main__":main()
